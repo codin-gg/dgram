@@ -294,7 +294,7 @@ test('@dgram/stun IceLiteAgent active Binding Request <-> Response handshake (No
   assert.equal(a.selectedPeer.port, 42000)
 })
 
-test('@dgram/stun IceLiteAgent enforces <= 64 FIFO cap on _pendingTxIds and accepts injected timers', () => {
+test('@dgram/stun IceLiteAgent enforces <= 64 FIFO cap on pendingTxCount and accepts injected timers', () => {
   assert.equal(MAX_PENDING_TX_IDS, 64)
   let fakeNow = 5000
   const agent = new IceLiteAgent({
@@ -314,9 +314,9 @@ test('@dgram/stun IceLiteAgent enforces <= 64 FIFO cap on _pendingTxIds and acce
   const reqs = []
   for (let i = 0; i < 70; i++) {
     reqs.push(agent.buildBindingRequest())
-    assert.ok(agent._pendingTxIds.size <= 64)
+    assert.ok(agent.pendingTxCount <= 64)
   }
-  assert.equal(agent._pendingTxIds.size, 64)
+  assert.equal(agent.pendingTxCount, 64)
 
   // Oldest 6 transaction IDs (0..5) must have been FIFO-evicted
   for (let i = 0; i < 6; i++) {
@@ -331,5 +331,7 @@ test('@dgram/stun IceLiteAgent enforces <= 64 FIFO cap on _pendingTxIds and acce
   agent.handlePacket(validRes, { address: '127.0.0.1', port: 44000 })
   assert.equal(agent.selectedPeer.port, 44000)
   assert.equal(agent.lastConsentAt, 9876)
-  assert.equal(agent._pendingTxIds.size, 63)
+  assert.equal(agent.pendingTxCount, 63)
+  agent[Symbol.dispose]()
+  assert.equal(agent.pendingTxCount, 0)
 })

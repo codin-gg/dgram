@@ -447,8 +447,8 @@ export default function * chaosFuzzSuite () {
             { foundation: computeFoundation('host', ipB1), component: 1, protocol: 'udp', priority: computeIcePriority('host', 65535), address: ipB1, port: portB, type: 'host', baseAddress: ipB1, basePort: portB },
             { foundation: computeFoundation('srflx', ipB1, '203.0.113.1'), component: 1, protocol: 'udp', priority: computeIcePriority('srflx', 65535), address: ipB2, port: portB, type: 'srflx', raddr: ipB1, rport: portB, baseAddress: ipB1, basePort: portB }
           ]
-          for (const c of candsA) agentA._registerLocalCandidate(c)
-          for (const c of candsB) agentB._registerLocalCandidate(c)
+          for (const c of candsA) agentA.addLocalCandidate(c)
+          for (const c of candsB) agentB.addLocalCandidate(c)
 
           agentA.setRemoteCredentials({ remoteUfrag: 'fuzzUfrB', remotePwd: 'fuzzPasswordBBBBBBBBBBBB' })
           agentB.setRemoteCredentials({ remoteUfrag: 'fuzzUfrA', remotePwd: 'fuzzPasswordAAAAAAAAAAAA' })
@@ -459,8 +459,8 @@ export default function * chaosFuzzSuite () {
 
           net.drainReady()
           for (let tick = 0; tick < 400 && (agentA.state !== 'completed' || agentB.state !== 'completed'); tick++) {
-            assert.ok(agentA._pendingChecks.size <= MAX_PENDING_ICE_CHECKS)
-            assert.ok(agentB._pendingChecks.size <= MAX_PENDING_ICE_CHECKS)
+            assert.ok(agentA.pendingCheckCount <= MAX_PENDING_ICE_CHECKS)
+            assert.ok(agentB.pendingCheckCount <= MAX_PENDING_ICE_CHECKS)
             net.stepSimulation(taMs)
           }
 

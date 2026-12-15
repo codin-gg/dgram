@@ -3,12 +3,17 @@ import crypto from 'node:crypto'
 const ALPHANUM = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 
 export function randomIceString (length) {
-  const bytes = crypto.randomBytes(length)
+  const bytes = crypto.getRandomValues(new Uint8Array(length))
   let out = ''
   for (let i = 0; i < length; i++) {
     out += ALPHANUM[bytes[i] % ALPHANUM.length]
   }
   return out
+}
+
+function randomSessionId () {
+  const dv = new DataView(crypto.getRandomValues(new Uint8Array(6)).buffer)
+  return ((BigInt(dv.getUint32(0, false)) << 16n) | BigInt(dv.getUint16(4, false))).toString(10)
 }
 
 export function generateIceCredentials () {
@@ -172,7 +177,7 @@ export function serializeSdp (options) {
     iceLite = true,
     candidates = [],
     endOfCandidates = candidates.length > 0,
-    sessionId = crypto.randomBytes(6).readUIntBE(0, 6).toString(10),
+    sessionId = randomSessionId(),
     sessionVersion = 2
   } = options
 

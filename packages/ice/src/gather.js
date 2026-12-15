@@ -1,8 +1,7 @@
 import crypto from 'node:crypto'
 import dgram from 'node:dgram'
 import os from 'node:os'
-import { Buffer } from 'node:buffer'
-import { STUN_BINDING_REQUEST, encodeStun } from '@dgram/stun'
+import { STUN_BINDING_REQUEST, encodeStun, stunTxKey } from '@dgram/stun'
 import { TurnClient } from '@dgram/turn'
 import { computeFoundation, computeIcePriority, parseIceServers } from './candidate.js'
 
@@ -41,50 +40,51 @@ export function defaultDiscoverIceAddresses () {
 }
 
 export function bindIceSocket (createSocket, onMessage) {
-  return new Promise((resolve, reject) => {
-    const sock = createSocket()
-    const onErr = (err) => {
-      try { sock.close() } catch {}
-      reject(err)
-    }
-    sock.once('error', onErr)
-    sock.on('message', onMessage)
-    sock.bind(0, '0.0.0.0', () => {
-      sock.removeListener('error', onErr)
-      sock.on('error', () => {})
-      resolve(sock)
-    })
+  const { promise, resolve, reject } = Promise.withResolvers()
+  const sock = createSocket()
+  const onErr = (err) => {
+    try { sock.close() } catch {}
+    reject(err)
+  }
+  sock.once('error', onErr)
+  sock.on('message', onMessage)
+  sock.bind(0, '0.0.0.0', () => {
+    sock.removeListener('error', onErr)
+    sock.on('error', () => {})
+    resolve(sock)
   })
+  return promise
 }
 
 export function queryStunBinding ({ server, sendUdp, timers, rtoMs, maxRetransmits, pendingStun, isClosed }) {
-  return new Promise((resolve, reject) => {
-    const transactionId = crypto.randomBytes(12)
-    const txHex = Buffer.from(transactionId).toString('hex')
-    const wire = encodeStun({ type: STUN_BINDING_REQUEST, transactionId, fingerprint: true })
-    const entry = { attempt: 0, timer: null, resolve, reject }
+  const { promise, resolve, reject } = Promise.withResolvers()
+  const transactionId = crypto.getRandomValues(new Uint8Array(12))
+  const txKey = stunTxKey(transactionId)
+  const wire = encodeStun({ type: STUN_BINDING_REQUEST, transactionId, fingerprint: true })
+  const entry = { attempt: 0, timer: null, resolve, reject }
 
-    const schedule = () => {
-      entry.timer = timers.setTimeout(() => {
-        if (!pendingStun.has(txHex) || isClosed()) return
-        if (entry.attempt >= maxRetransmits) {
-          pendingStun.delete(txHex)
-          reject(new Error(`STUN gather timed out for ${server.address}:${server.port}`))
-          return
-        }
-        entry.attempt++
-        sendUdp(wire, server.address, server.port)
-        schedule()
-      }, rtoMs * (1 << entry.attempt))
-    }
+  const schedule = () => {
+    entry.timer = timers.setTimeout(() => {
+      if (!pendingStun.has(txKey) || isClosed()) return
+      if (entry.attempt >= maxRetransmits) {
+        pendingStun.delete(txKey)
+        reject(new Error(`STUN gather timed out for ${server.address}:${server.port}`))
+        return
+      }
+      entry.attempt++
+      sendUdp(wire, server.address, server.port)
+      schedule()
+    }, rtoMs * (1 << entry.attempt))
+  }
 
-    pendingStun.set(txHex, entry)
-    sendUdp(wire, server.address, server.port)
-    schedule()
-  })
+  pendingStun.set(txKey, entry)
+  sendUdp(wire, server.address, server.port)
+  schedule()
+  return promise
 }
 
-export async function gatherAgentCandidates (agent) {
+export async function gatherAgentCandidates (ctx) {
+  const { agent, pendingGather, registerTurnClient } = ctx
   await agent.ensureSocketBound()
   if (agent.state === 'closed') return agent.localCandidates
 
@@ -95,7 +95,7 @@ export async function gatherAgentCandidates (agent) {
 
   if (!relayOnly && agent.localCandidates.length === 0) {
     hostIps.forEach((address, idx) => {
-      const cand = {
+      agent.addLocalCandidate({
         foundation: computeFoundation('host', address),
         component: 1,
         protocol: 'udp',
@@ -105,8 +105,7 @@ export async function gatherAgentCandidates (agent) {
         type: 'host',
         baseAddress: address,
         basePort: localPort
-      }
-      agent._registerLocalCandidate(cand)
+      })
     })
   }
 
@@ -122,11 +121,11 @@ export async function gatherAgentCandidates (agent) {
           timers: agent.timers,
           rtoMs: agent.rtoMs,
           maxRetransmits: Math.min(2, agent.maxRetransmits),
-          pendingStun: agent._pendingGather,
+          pendingStun: pendingGather,
           isClosed: () => agent.state === 'closed'
         }).then((mapped) => {
           if (!mapped || agent.state === 'closed') return
-          agent._registerLocalCandidate({
+          agent.addLocalCandidate({
             foundation: computeFoundation('srflx', primaryHost, srv.address),
             component: 1,
             protocol: 'udp',
@@ -155,7 +154,7 @@ export async function gatherAgentCandidates (agent) {
         createSocket: agent.createSocket,
         timers: agent.timers
       })
-      agent.turnClients.push(turn)
+      registerTurnClient(turn)
       turn.on('data', (data, peer) => agent.handlePacket(data, peer, turn))
       try {
         const alloc = await turn.allocate()
@@ -165,7 +164,7 @@ export async function gatherAgentCandidates (agent) {
         }
         const raddr = alloc.mappedAddress?.address || primaryHost
         const rport = alloc.mappedAddress?.port ?? localPort
-        agent._registerLocalCandidate({
+        agent.addLocalCandidate({
           foundation: computeFoundation('relay', alloc.relayedAddress.address, srv.address),
           component: 1,
           protocol: 'udp',
@@ -176,9 +175,8 @@ export async function gatherAgentCandidates (agent) {
           raddr,
           rport,
           baseAddress: alloc.relayedAddress.address,
-          basePort: alloc.relayedAddress.port,
-          _turn: turn
-        })
+          basePort: alloc.relayedAddress.port
+        }, turn)
       } catch {
         turn.close()
       }

@@ -112,7 +112,8 @@ export function buildCandidatePair (local, remote, isControlling) {
     basePort,
     priority: computePairPriority(g, d),
     state: 'frozen',
-    nominated: false
+    nominated: false,
+    nominateOnSuccess: false
   }
 }
 
@@ -127,12 +128,13 @@ export function formChecklist (localCandidates, remoteCandidates, isControlling,
       if (candidateFamily(remote.address) !== locFam) continue
       const pair = buildCandidatePair(local, remote, isControlling)
       const prev = byKey.get(pair.key)
-      // Prefer keeping relay/_turn or higher-priority base representation; preserve existing check state
-      if (!prev || pair.priority > prev.priority || (pair.local._turn && !prev.local._turn)) {
+      // Prefer keeping relay or higher-priority base representation; preserve existing check state
+      if (!prev || pair.priority > prev.priority || (pair.local.type === 'relay' && prev.local.type !== 'relay')) {
         const old = existingPairs.get(pair.key)
         if (old) {
           pair.state = old.state
           pair.nominated = old.nominated
+          pair.nominateOnSuccess = old.nominateOnSuccess
         }
         byKey.set(pair.key, pair)
       }

@@ -462,23 +462,45 @@ test('@dgram/ice srflx + relay gathering, RFC 8445 487 Role Conflict resolution 
   const badUser = encodeStun({ type: STUN_BINDING_REQUEST, attributes: { username: 'wrong:user' }, integrityKey: 'c1Password00000000000000' })
   assert.equal(ctrl1.handlePacket(badUser, { address: '10.3.0.2', port: 9999 }), null)
 
-  // Exercise MAX_PENDING_ICE_CHECKS FIFO cap & non-487 error response
-  const dummyPair = ctrl2.checklist[0]
-  for (let i = 0; i < MAX_PENDING_ICE_CHECKS + 3; i++) {
-    ctrl2._paceTick()
-    if (ctrl2._pendingChecks.size < MAX_PENDING_ICE_CHECKS) {
-      dummyPair.state = 'waiting'
-      ctrl2.state = 'checking'
-    }
+  // Exercise MAX_PENDING_ICE_CHECKS FIFO cap & non-487 error response via black-box timer pacing
+  const fifoSent = []
+  const fifoAgent = new IceAgent({
+    role: 'controlling',
+    localUfrag: 'fifoLoc0',
+    localPwd: 'fifoLocPassword000000000',
+    remoteUfrag: 'fifoRem0',
+    remotePwd: 'fifoRemPassword000000000',
+    taMs: 5,
+    rtoMs: 10_000,
+    timers: clock,
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.close = () => {}
+      s.address = () => ({ address: '10.9.0.1', port: 49000, family: 'IPv4' })
+      s.bind = (_p, _a, cb) => queueMicrotask(cb)
+      s.send = (bytes) => fifoSent.push(bytes)
+      return s
+    },
+    discoverAddresses: () => ['10.9.0.1']
+  })
+  await fifoAgent.gatherCandidates()
+  for (let i = 0; i < MAX_PENDING_ICE_CHECKS + 4; i++) {
+    fifoAgent.addRemoteCandidate({ foundation: String(i), component: 1, protocol: 'udp', priority: 1000 + i, address: '10.9.1.1', port: 50000 + i, type: 'host' })
   }
-  const [sampleTxHex] = ctrl2._pendingChecks.keys()
+  for (let i = 0; i < MAX_PENDING_ICE_CHECKS + 4; i++) {
+    clock.advance(5)
+  }
+  assert.equal(fifoAgent.pendingCheckCount, MAX_PENDING_ICE_CHECKS)
+  const latestStun = decodeStun(fifoSent.at(-1))
   const err400 = encodeStun({
     type: STUN_BINDING_ERROR_RESPONSE,
-    transactionId: Uint8Array.from(sampleTxHex.match(/.{2}/g).map((b) => parseInt(b, 16))),
+    transactionId: latestStun.transactionId,
     attributes: { errorCode: { code: 400, reason: 'Bad Request' } },
-    integrityKey: 'c1Password00000000000000'
+    integrityKey: 'fifoRemPassword000000000'
   })
-  ctrl2.handlePacket(err400, { address: '10.3.0.1', port: 45000 })
+  fifoAgent.handlePacket(err400, { address: '10.9.1.1', port: 50010 })
+  assert.equal(fifoAgent.pendingCheckCount, MAX_PENDING_ICE_CHECKS - 1)
+  fifoAgent[Symbol.dispose]()
 
   agentA.close()
   agentB.close()
@@ -646,7 +668,7 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
   assert.equal(tfCands[0].type, 'host')
 
   // Duplicate local candidate registration returns false
-  assert.equal(turnFailAgent._registerLocalCandidate(tfCands[0]), false)
+  assert.equal(turnFailAgent.addLocalCandidate(tfCands[0]), false)
 
   // 2. Peer-reflexive (prflx) discovery when NAT rewrites ephemeral port + remoteIceLite role upgrade + >64 FIFO cap
   let sockA = null
@@ -708,15 +730,6 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
   assert.ok(prflxB.remoteCandidates.some((c) => c.type === 'prflx' && c.port === 62001))
   assert.ok(prflxA.localCandidates.some((c) => c.type === 'prflx' && c.port === 62001))
   assert.equal(prflxA.state, 'completed')
-
-  // Exercise >64 _pendingChecks FIFO eviction directly
-  const pair = prflxB.checklist[0]
-  prflxB.state = 'checking'
-  for (let i = 0; i < MAX_PENDING_ICE_CHECKS + 4; i++) {
-    pair.state = 'waiting'
-    prflxB._paceTick()
-  }
-  assert.equal(prflxB._pendingChecks.size, MAX_PENDING_ICE_CHECKS)
 
   turnFailAgent.close()
   prflxA.close()

@@ -15,20 +15,20 @@ export function defaultCreateTurnSocket () {
 }
 
 export function bindTurnSocket (createSocket, onMessage) {
-  return new Promise((resolve, reject) => {
-    const sock = createSocket()
-    const onErr = (err) => {
-      try { sock.close() } catch {}
-      reject(err)
-    }
-    sock.once('error', onErr)
-    sock.on('message', onMessage)
-    sock.bind(0, '0.0.0.0', () => {
-      sock.removeListener('error', onErr)
-      sock.on('error', () => {})
-      resolve(sock)
-    })
+  const { promise, resolve, reject } = Promise.withResolvers()
+  const sock = createSocket()
+  const onErr = (err) => {
+    try { sock.close() } catch {}
+    reject(err)
+  }
+  sock.once('error', onErr)
+  sock.on('message', onMessage)
+  sock.bind(0, '0.0.0.0', () => {
+    sock.removeListener('error', onErr)
+    sock.on('error', () => {})
+    resolve(sock)
   })
+  return promise
 }
 
 export function parseTurnServer (server) {

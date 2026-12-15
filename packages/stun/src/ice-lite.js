@@ -1,10 +1,10 @@
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import {
   STUN_BINDING_REQUEST,
   STUN_BINDING_RESPONSE,
   decodeStun,
   encodeStun,
+  stunTxKey,
   verifyMessageIntegrity
 } from './codec.js'
 
@@ -15,6 +15,8 @@ export const DEFAULT_ICE_TIMERS = {
 }
 
 export class IceLiteAgent {
+  #pendingTxIds = new Set()
+
   constructor (options) {
     const {
       localUfrag,
@@ -43,8 +45,11 @@ export class IceLiteAgent {
     this.selectedPeer = null
     this.nominated = false
     this.lastConsentAt = 0
-    this.tieBreaker = crypto.randomBytes(8).readBigUInt64BE(0)
-    this._pendingTxIds = new Set()
+    this.tieBreaker = new DataView(crypto.getRandomValues(new Uint8Array(8)).buffer).getBigUint64(0, false)
+  }
+
+  get pendingTxCount () {
+    return this.#pendingTxIds.size
   }
 
   setRemoteCredentials ({ remoteUfrag, remotePwd = null }) {
@@ -56,13 +61,13 @@ export class IceLiteAgent {
     if (!this.remoteUfrag || !this.remotePwd) {
       throw new Error('Cannot build STUN Binding Request without remote ICE credentials')
     }
-    const transactionId = crypto.randomBytes(12)
-    const txHex = Buffer.from(transactionId).toString('hex')
-    if (!this._pendingTxIds.has(txHex) && this._pendingTxIds.size >= this.maxPendingTxIds) {
-      const oldest = this._pendingTxIds.values().next().value
-      this._pendingTxIds.delete(oldest)
+    const transactionId = crypto.getRandomValues(new Uint8Array(12))
+    const txKey = stunTxKey(transactionId)
+    if (!this.#pendingTxIds.has(txKey) && this.#pendingTxIds.size >= this.maxPendingTxIds) {
+      const oldest = this.#pendingTxIds.values().next().value
+      this.#pendingTxIds.delete(oldest)
     }
-    this._pendingTxIds.add(txHex)
+    this.#pendingTxIds.add(txKey)
     return encodeStun({
       type: STUN_BINDING_REQUEST,
       transactionId,
@@ -77,7 +82,7 @@ export class IceLiteAgent {
     })
   }
 
-  _latchPeer (rinfo, nominated) {
+  #latchPeer (rinfo, nominated) {
     const prev = this.selectedPeer
     const changed = !prev || prev.address !== rinfo.address || prev.port !== rinfo.port
     if (!prev || nominated) {
@@ -103,13 +108,13 @@ export class IceLiteAgent {
 
     if (msg.type === STUN_BINDING_RESPONSE) {
       if (!this.remotePwd || !msg.hasMessageIntegrity) return null
-      const txHex = Buffer.from(msg.transactionId).toString('hex')
-      if (!this._pendingTxIds.has(txHex)) return null
+      const txKey = stunTxKey(msg.transactionId)
+      if (!this.#pendingTxIds.has(txKey)) return null
       if (!verifyMessageIntegrity(buf, this.remotePwd, msg.messageIntegrityOffset)) {
         return null
       }
-      this._pendingTxIds.delete(txHex)
-      this._latchPeer(rinfo, true)
+      this.#pendingTxIds.delete(txKey)
+      this.#latchPeer(rinfo, true)
       return null
     }
 
@@ -130,7 +135,7 @@ export class IceLiteAgent {
       return null
     }
 
-    this._latchPeer(rinfo, Boolean(msg.attributes.useCandidate))
+    this.#latchPeer(rinfo, Boolean(msg.attributes.useCandidate))
 
     return encodeStun({
       type: STUN_BINDING_RESPONSE,
@@ -145,5 +150,13 @@ export class IceLiteAgent {
       integrityKey: this.localPwd,
       fingerprint: true
     })
+  }
+
+  close () {
+    this.#pendingTxIds.clear()
+  }
+
+  [Symbol.dispose] () {
+    this.close()
   }
 }

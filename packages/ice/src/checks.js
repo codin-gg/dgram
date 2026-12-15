@@ -1,27 +1,48 @@
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import {
   STUN_BINDING_ERROR_RESPONSE,
   STUN_BINDING_REQUEST,
   STUN_BINDING_RESPONSE,
   encodeStun,
+  stunTxKey,
   verifyMessageIntegrity
 } from '@dgram/stun'
 import { computeFoundation, computeIcePriority } from './candidate.js'
 
 export const MAX_PENDING_ICE_CHECKS = 64
 
-export function sendConnectivityCheck (agent, pair, useCandidate) {
+export function transmitOnPair (ctx, pair, bytes) {
+  const { agent, bindingPromises } = ctx
+  if (agent.state === 'closed') return
+  const turn = pair.local.type === 'relay' ? ctx.getRelayTurn(pair.local) : null
+  if (turn) {
+    if (!turn.hasChannel(pair.remote)) {
+      let pending = bindingPromises.get(pair.key)
+      if (!pending) {
+        pending = turn.bindChannel(pair.remote).finally(() => bindingPromises.delete(pair.key))
+        bindingPromises.set(pair.key, pending)
+      }
+      pending.then(() => turn.sendToPeer(pair.remote, bytes)).catch(() => {})
+    } else {
+      turn.sendToPeer(pair.remote, bytes)
+    }
+    return
+  }
+  agent.sendUdp(bytes, pair.remote.address, pair.remote.port)
+}
+
+export function sendConnectivityCheck (ctx, pair, useCandidate) {
+  const { agent, pendingChecks } = ctx
   if (agent.state === 'closed' || !agent.remoteUfrag || !agent.remotePwd) return
-  if (agent._pendingChecks.size >= MAX_PENDING_ICE_CHECKS) {
-    const [oldHex, old] = agent._pendingChecks.entries().next().value
+  if (pendingChecks.size >= MAX_PENDING_ICE_CHECKS) {
+    const [oldKey, old] = pendingChecks.entries().next().value
     agent.timers.clearTimeout(old.timer)
-    agent._pendingChecks.delete(oldHex)
+    pendingChecks.delete(oldKey)
   }
 
   pair.state = 'in-progress'
-  const transactionId = crypto.randomBytes(12)
-  const txHex = Buffer.from(transactionId).toString('hex')
+  const transactionId = crypto.getRandomValues(new Uint8Array(12))
+  const txKey = stunTxKey(transactionId)
   const sentRole = agent.role
   const roleAttr = sentRole === 'controlling'
     ? { iceControlling: agent.tieBreaker }
@@ -44,23 +65,23 @@ export function sendConnectivityCheck (agent, pair, useCandidate) {
   const entry = { pair, sentRole, useCandidate: nominating, wire, attempt: 0, timer: null }
   const schedule = () => {
     entry.timer = agent.timers.setTimeout(() => {
-      if (!agent._pendingChecks.has(txHex) || agent.state === 'closed') return
+      if (!pendingChecks.has(txKey) || agent.state === 'closed') return
       if (entry.attempt >= agent.maxRetransmits) {
-        agent._pendingChecks.delete(txHex)
+        pendingChecks.delete(txKey)
         const target = agent.checklist.find((p) => p.key === pair.key) || pair
         if (target.state === 'in-progress') target.state = 'failed'
-        if (agent._nominatingPair === target) agent._nominatingPair = null
-        agent._paceTick()
+        ctx.clearNominatingIf(target)
+        ctx.paceTick()
         return
       }
       entry.attempt++
-      agent._transmitOnPair(pair, entry.wire)
+      transmitOnPair(ctx, pair, entry.wire)
       schedule()
     }, agent.rtoMs * (1 << entry.attempt))
   }
 
-  agent._pendingChecks.set(txHex, entry)
-  agent._transmitOnPair(pair, wire)
+  pendingChecks.set(txKey, entry)
+  transmitOnPair(ctx, pair, wire)
   schedule()
 }
 
@@ -77,7 +98,8 @@ export function replyRoleConflict (agent, msg, rinfo, viaTurn) {
   return err
 }
 
-export function handleBindingRequest (agent, buf, msg, rinfo, viaTurn) {
+export function handleBindingRequest (ctx, buf, msg, rinfo, viaTurn) {
+  const { agent } = ctx
   if (!msg.hasMessageIntegrity || typeof msg.attributes.username !== 'string') return null
   const expectedPrefix = `${agent.localUfrag}:`
   const validUser = agent.remoteUfrag
@@ -106,13 +128,13 @@ export function handleBindingRequest (agent, buf, msg, rinfo, viaTurn) {
       type: 'prflx'
     }
     agent.remoteCandidates.push(remoteCand)
-    agent._rebuildChecklist()
+    ctx.rebuildChecklist()
   }
 
   const pair = agent.checklist.find((p) => (
     p.remote.address === rinfo.address &&
     p.remote.port === rinfo.port &&
-    (viaTurn ? p.local._turn === viaTurn : p.local.type !== 'relay')
+    (viaTurn ? ctx.getRelayTurn(p.local) === viaTurn : p.local.type !== 'relay')
   ))
   if (pair) {
     if (pair.state !== 'succeeded' && pair.state !== 'in-progress') {
@@ -122,8 +144,8 @@ export function handleBindingRequest (agent, buf, msg, rinfo, viaTurn) {
     }
     if (agent.role === 'controlled' && msg.attributes.useCandidate) {
       pair.nominated = true
-      if (pair.state === 'succeeded') agent._selectPair(pair, true)
-      else pair._nominateOnSuccess = true
+      if (pair.state === 'succeeded') ctx.selectPair(pair, true)
+      else pair.nominateOnSuccess = true
     }
   }
 
@@ -140,12 +162,13 @@ export function handleBindingRequest (agent, buf, msg, rinfo, viaTurn) {
   return reply
 }
 
-export function handleErrorResponse (agent, buf, msg, txHex) {
-  const check = agent._pendingChecks.get(txHex)
+export function handleErrorResponse (ctx, buf, msg, txKey) {
+  const { agent, pendingChecks } = ctx
+  const check = pendingChecks.get(txKey)
   if (!check || !agent.remotePwd || !msg.hasMessageIntegrity) return null
   if (!verifyMessageIntegrity(buf, agent.remotePwd, msg.messageIntegrityOffset)) return null
   agent.timers.clearTimeout(check.timer)
-  agent._pendingChecks.delete(txHex)
+  pendingChecks.delete(txKey)
 
   if (msg.attributes.errorCode?.code === 487) {
     if (agent.role === check.sentRole) {
@@ -154,28 +177,29 @@ export function handleErrorResponse (agent, buf, msg, txHex) {
     const updated = agent.checklist.find((p) => p.key === check.pair.key) || check.pair
     updated.state = 'waiting'
     agent.triggeredQueue.unshift(updated)
-    agent._paceTick()
+    ctx.paceTick()
   } else {
     const target = agent.checklist.find((p) => p.key === check.pair.key) || check.pair
     target.state = 'failed'
-    if (agent._nominatingPair === target) agent._nominatingPair = null
-    agent._paceTick()
+    ctx.clearNominatingIf(target)
+    ctx.paceTick()
   }
   return null
 }
 
-export function handleBindingResponse (agent, buf, msg, txHex) {
-  const check = agent._pendingChecks.get(txHex)
+export function handleBindingResponse (ctx, buf, msg, txKey) {
+  const { agent, pendingChecks } = ctx
+  const check = pendingChecks.get(txKey)
   if (!check || !agent.remotePwd || !msg.hasMessageIntegrity) return null
   if (!verifyMessageIntegrity(buf, agent.remotePwd, msg.messageIntegrityOffset)) return null
   agent.timers.clearTimeout(check.timer)
-  agent._pendingChecks.delete(txHex)
+  pendingChecks.delete(txKey)
 
   const mapped = msg.attributes.xorMappedAddress
   if (mapped && check.pair.local.type !== 'relay') {
     const known = agent.localCandidates.some((c) => c.address === mapped.address && c.port === mapped.port)
     if (!known) {
-      agent._registerLocalCandidate({
+      agent.addLocalCandidate({
         foundation: computeFoundation('prflx', mapped.address),
         component: 1,
         protocol: 'udp',
@@ -198,19 +222,17 @@ export function handleBindingResponse (agent, buf, msg, txHex) {
     if (other.state === 'frozen' && other.foundation === pair.foundation) other.state = 'waiting'
   }
 
-  if (!agent._bestSucceededPair || pair.priority > agent._bestSucceededPair.priority) {
-    agent._bestSucceededPair = pair
-  }
+  ctx.updateBestSucceeded(pair)
   if (agent.state === 'checking' || agent.state === 'new') {
-    agent._selectPair(pair, false)
+    ctx.selectPair(pair, false)
   }
 
-  if (pair.nominated || pair._nominateOnSuccess || (agent.role === 'controlling' && check.useCandidate)) {
+  if (pair.nominated || pair.nominateOnSuccess || (agent.role === 'controlling' && check.useCandidate)) {
     pair.nominated = true
-    agent._selectPair(pair, true)
-  } else if (agent.role === 'controlling' && !agent.nominatedPair && !agent._nominatingPair) {
-    agent._nominatingPair = pair
-    sendConnectivityCheck(agent, pair, true)
+    ctx.selectPair(pair, true)
+  } else if (agent.role === 'controlling' && !agent.nominatedPair && !ctx.getNominatingPair()) {
+    ctx.setNominatingPair(pair)
+    sendConnectivityCheck(ctx, pair, true)
   }
   return null
 }

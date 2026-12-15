@@ -1,18 +1,19 @@
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import {
   STUN_BINDING_ERROR_RESPONSE,
   STUN_BINDING_REQUEST,
   STUN_BINDING_RESPONSE,
-  decodeStun
+  decodeStun,
+  stunTxKey
 } from '@dgram/stun'
 import { computeIcePriority, formChecklist } from './candidate.js'
 import {
   handleBindingRequest,
   handleBindingResponse,
   handleErrorResponse,
-  sendConnectivityCheck
+  sendConnectivityCheck,
+  transmitOnPair
 } from './checks.js'
 import {
   DEFAULT_FULL_ICE_TIMERS,
@@ -22,14 +23,28 @@ import {
   gatherAgentCandidates
 } from './gather.js'
 
+const defaultTieBreaker = () => new DataView(crypto.getRandomValues(new Uint8Array(8)).buffer).getBigUint64(0, false)
+
 export class IceAgent extends EventEmitter {
+  #ownsSocket
+  #bindPromise = null
+  #gatherPromise = null
+  #nominatingPair = null
+  #bestSucceededPair = null
+  #pendingGather = new Map()
+  #pendingChecks = new Map()
+  #relayTurns = new Map()
+  #bindingPromises = new Map()
+  #taTimer = null
+  #ctx
+
   constructor (options = {}) {
     super()
     const {
       role = 'controlling', localUfrag, localPwd, remoteUfrag = null, remotePwd = null,
       iceServers = [], iceTransportPolicy = 'all', aggressiveNomination = false,
       remoteIceLite = false, taMs = 20, rtoMs = 200, maxRetransmits = 4, maxPairs = 100,
-      tieBreaker = crypto.randomBytes(8).readBigUInt64BE(0), socket = null,
+      tieBreaker = defaultTieBreaker(), socket = null,
       createSocket = defaultCreateIceSocket, discoverAddresses = defaultDiscoverIceAddresses,
       timers = DEFAULT_FULL_ICE_TIMERS, onPeerSelected = null, onData = null
     } = options
@@ -60,9 +75,7 @@ export class IceAgent extends EventEmitter {
     this.onData = onData
 
     this.socket = socket
-    this._ownsSocket = !socket
-    this._bindPromise = null
-    this._gatherPromise = null
+    this.#ownsSocket = !socket
     this.state = 'new'
     this.localCandidates = []
     this.remoteCandidates = []
@@ -70,52 +83,72 @@ export class IceAgent extends EventEmitter {
     this.triggeredQueue = []
     this.turnClients = []
     this.nominatedPair = null
-    this._nominatingPair = null
-    this._bestSucceededPair = null
     this.selectedPeer = null
     this.lastConsentAt = 0
-    this._pendingGather = new Map()
-    this._pendingChecks = new Map()
-    this._taTimer = null
+
+    this.#ctx = {
+      agent: this,
+      pendingGather: this.#pendingGather,
+      pendingChecks: this.#pendingChecks,
+      bindingPromises: this.#bindingPromises,
+      registerTurnClient: (turn) => this.turnClients.push(turn),
+      getRelayTurn: (cand) => this.#relayTurns.get(`${cand.address}:${cand.port}`) || null,
+      getNominatingPair: () => this.#nominatingPair,
+      setNominatingPair: (pair) => { this.#nominatingPair = pair },
+      clearNominatingIf: (pair) => { if (this.#nominatingPair === pair) this.#nominatingPair = null },
+      updateBestSucceeded: (pair) => {
+        if (!this.#bestSucceededPair || pair.priority > this.#bestSucceededPair.priority) {
+          this.#bestSucceededPair = pair
+        }
+      },
+      selectPair: (pair, nominated) => this.#selectPair(pair, nominated),
+      rebuildChecklist: () => this.#rebuildChecklist(),
+      paceTick: () => this.#paceTick()
+    }
+  }
+
+  get pendingCheckCount () {
+    return this.#pendingChecks.size
   }
 
   async ensureSocketBound () {
     if (this.socket) return
-    if (!this._bindPromise) {
-      this._bindPromise = bindIceSocket(this.createSocket, (msg, rinfo) => this.handlePacket(msg, rinfo)).then((sock) => {
+    if (!this.#bindPromise) {
+      this.#bindPromise = bindIceSocket(this.createSocket, (msg, rinfo) => this.handlePacket(msg, rinfo)).then((sock) => {
         if (this.state === 'closed') {
           try { sock.close() } catch {}
           return
         }
         this.socket = sock
       }, (err) => {
-        this._bindPromise = null
+        this.#bindPromise = null
         throw err
       })
     }
-    return this._bindPromise
+    return this.#bindPromise
   }
 
   gatherCandidates () {
-    if (!this._gatherPromise) this._gatherPromise = gatherAgentCandidates(this)
-    return this._gatherPromise
+    if (!this.#gatherPromise) this.#gatherPromise = gatherAgentCandidates(this.#ctx)
+    return this.#gatherPromise
   }
 
-  _registerLocalCandidate (cand) {
+  addLocalCandidate (cand, turnClient = null) {
     if (this.localCandidates.some((c) => c.address === cand.address && c.port === cand.port && c.type === cand.type)) {
       return false
     }
+    if (turnClient) this.#relayTurns.set(`${cand.address}:${cand.port}`, turnClient)
     this.localCandidates.push(cand)
     this.emit('candidate', cand)
-    this._rebuildChecklist()
+    this.#rebuildChecklist()
     return true
   }
 
   setRole (role) {
     if (role === this.role || (role !== 'controlling' && role !== 'controlled')) return
     this.role = role
-    this._nominatingPair = null
-    this._rebuildChecklist()
+    this.#nominatingPair = null
+    this.#rebuildChecklist()
     this.emit('rolechange', role)
   }
 
@@ -140,11 +173,11 @@ export class IceAgent extends EventEmitter {
         type: cand.type || 'host'
       })
     }
-    this._rebuildChecklist()
+    this.#rebuildChecklist()
     if (this.remoteUfrag && this.remotePwd && this.checklist.length > 0) this.startChecks()
   }
 
-  _rebuildChecklist () {
+  #rebuildChecklist () {
     if (this.localCandidates.length === 0 || this.remoteCandidates.length === 0) return
     const existing = new Map(this.checklist.map((p) => [p.key, p]))
     this.checklist = formChecklist(this.localCandidates, this.remoteCandidates, this.role === 'controlling', this.maxPairs, existing)
@@ -152,23 +185,23 @@ export class IceAgent extends EventEmitter {
 
   startChecks () {
     if (this.state === 'closed' || this.state === 'completed' || !this.remoteUfrag || !this.remotePwd) return
-    if (this.state === 'new') this._setState('checking')
-    if (this._taTimer !== null) return
-    this._paceTick()
+    if (this.state === 'new') this.#setState('checking')
+    if (this.#taTimer !== null) return
+    this.#paceTick()
     if (this.state !== 'closed' && this.state !== 'completed') {
-      this._taTimer = this.timers.setInterval(() => this._paceTick(), this.taMs)
-      this._taTimer?.unref?.()
+      this.#taTimer = this.timers.setInterval(() => this.#paceTick(), this.taMs)
+      this.#taTimer?.unref?.()
     }
   }
 
   stopChecks () {
-    if (this._taTimer !== null) {
-      this.timers.clearInterval(this._taTimer)
-      this._taTimer = null
+    if (this.#taTimer !== null) {
+      this.timers.clearInterval(this.#taTimer)
+      this.#taTimer = null
     }
   }
 
-  _paceTick () {
+  #paceTick () {
     if (this.state === 'closed' || this.state === 'completed') return this.stopChecks()
     let pair = null
     while (this.triggeredQueue.length > 0 && !pair) {
@@ -185,29 +218,11 @@ export class IceAgent extends EventEmitter {
     }
     if (pair) {
       const nominate = this.role === 'controlling' && (this.aggressiveNomination || this.remoteIceLite)
-      sendConnectivityCheck(this, pair, Boolean(nominate))
-    } else if (this.checklist.length > 0 && this._pendingChecks.size === 0 && this.checklist.every((p) => p.state === 'failed')) {
+      sendConnectivityCheck(this.#ctx, pair, Boolean(nominate))
+    } else if (this.checklist.length > 0 && this.#pendingChecks.size === 0 && this.checklist.every((p) => p.state === 'failed')) {
       this.stopChecks()
-      this._setState('failed')
+      this.#setState('failed')
     }
-  }
-
-  _transmitOnPair (pair, bytes) {
-    if (this.state === 'closed') return
-    if (pair.local.type === 'relay' && pair.local._turn) {
-      const turn = pair.local._turn
-      const key = `${pair.remote.address}:${pair.remote.port}`
-      if (!turn.peerToChannel.has(key)) {
-        if (!pair._bindingPromise) {
-          pair._bindingPromise = turn.bindChannel(pair.remote).finally(() => { pair._bindingPromise = null })
-        }
-        pair._bindingPromise.then(() => turn.sendToPeer(pair.remote, bytes)).catch(() => {})
-      } else {
-        turn.sendToPeer(pair.remote, bytes)
-      }
-      return
-    }
-    this.sendUdp(bytes, pair.remote.address, pair.remote.port)
   }
 
   handlePacket (buf, rinfo, viaTurn = null) {
@@ -220,22 +235,22 @@ export class IceAgent extends EventEmitter {
     }
     if (msg.hasFingerprint && !msg.fingerprintValid) return null
 
-    const txHex = Buffer.from(msg.transactionId).toString('hex')
-    if (msg.type === STUN_BINDING_RESPONSE && this._pendingGather.has(txHex)) {
-      const g = this._pendingGather.get(txHex)
+    const txKey = stunTxKey(msg.transactionId)
+    if (msg.type === STUN_BINDING_RESPONSE && this.#pendingGather.has(txKey)) {
+      const g = this.#pendingGather.get(txKey)
       this.timers.clearTimeout(g.timer)
-      this._pendingGather.delete(txHex)
+      this.#pendingGather.delete(txKey)
       g.resolve(msg.attributes.xorMappedAddress || null)
       return null
     }
 
-    if (msg.type === STUN_BINDING_REQUEST) return handleBindingRequest(this, buf, msg, rinfo, viaTurn)
-    if (msg.type === STUN_BINDING_ERROR_RESPONSE) return handleErrorResponse(this, buf, msg, txHex)
-    if (msg.type === STUN_BINDING_RESPONSE) return handleBindingResponse(this, buf, msg, txHex)
+    if (msg.type === STUN_BINDING_REQUEST) return handleBindingRequest(this.#ctx, buf, msg, rinfo, viaTurn)
+    if (msg.type === STUN_BINDING_ERROR_RESPONSE) return handleErrorResponse(this.#ctx, buf, msg, txKey)
+    if (msg.type === STUN_BINDING_RESPONSE) return handleBindingResponse(this.#ctx, buf, msg, txKey)
     return null
   }
 
-  _selectPair (pair, nominated) {
+  #selectPair (pair, nominated) {
     const peer = {
       address: pair.remote.address,
       port: pair.remote.port,
@@ -251,14 +266,14 @@ export class IceAgent extends EventEmitter {
     if (nominated) {
       this.nominatedPair = pair
       this.stopChecks()
-      this._setState('completed')
+      this.#setState('completed')
     } else if (this.state !== 'connected' && this.state !== 'completed') {
-      this._setState('connected')
+      this.#setState('connected')
     }
     if (changed && typeof this.onPeerSelected === 'function') this.onPeerSelected(peer, pair)
   }
 
-  _setState (next) {
+  #setState (next) {
     if (this.state !== next) {
       this.state = next
       this.emit('statechange', next)
@@ -266,8 +281,8 @@ export class IceAgent extends EventEmitter {
   }
 
   sendToPeer (bytes) {
-    const pair = this.nominatedPair || this._bestSucceededPair
-    if (pair) return this._transmitOnPair(pair, bytes)
+    const pair = this.nominatedPair || this.#bestSucceededPair
+    if (pair) return transmitOnPair(this.#ctx, pair, bytes)
     if (this.selectedPeer) this.sendUdp(bytes, this.selectedPeer.address, this.selectedPeer.port)
   }
 
@@ -280,19 +295,25 @@ export class IceAgent extends EventEmitter {
     if (this.state === 'closed') return
     this.state = 'closed'
     this.stopChecks()
-    for (const g of this._pendingGather.values()) {
+    for (const g of this.#pendingGather.values()) {
       this.timers.clearTimeout(g.timer)
       g.reject(new Error('IceAgent closed'))
     }
-    this._pendingGather.clear()
-    for (const c of this._pendingChecks.values()) this.timers.clearTimeout(c.timer)
-    this._pendingChecks.clear()
+    this.#pendingGather.clear()
+    for (const c of this.#pendingChecks.values()) this.timers.clearTimeout(c.timer)
+    this.#pendingChecks.clear()
+    this.#bindingPromises.clear()
+    this.#relayTurns.clear()
     for (const t of this.turnClients) t.close()
     this.turnClients.length = 0
-    if (this._ownsSocket && this.socket) {
+    if (this.#ownsSocket && this.socket) {
       try { this.socket.close() } catch {}
       this.socket = null
     }
     this.emit('close')
+  }
+
+  [Symbol.dispose] () {
+    this.close()
   }
 }

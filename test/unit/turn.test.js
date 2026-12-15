@@ -512,9 +512,17 @@ test('@dgram/turn TurnClient virtual socket DI, error responses, timeouts, forge
   badFp[badFp.length - 1] ^= 0xff
   assert.equal(sockClient.handlePacket(badFp), null)
 
-  // Exhausted channel range check
-  sockClient._nextChannel = TURN_CHANNEL_MAX + 1
-  await assert.rejects(() => sockClient.bindChannel({ address: '192.0.2.1', port: 9000 }), /Exhausted TURN channel space/)
+  // Exhausted channel range check via constructor DI
+  const exhaustedClient = new TurnClient({
+    server: 'turn:203.0.113.99:3478',
+    username: 'alice',
+    password: 'pw',
+    initialChannelNumber: TURN_CHANNEL_MAX + 1,
+    timers: clock,
+    sendPacket: () => {}
+  })
+  await assert.rejects(() => exhaustedClient.bindChannel({ address: '192.0.2.1', port: 9000 }), /Exhausted TURN channel space/)
+  exhaustedClient[Symbol.dispose]()
   sockClient.close()
   await assert.rejects(() => sockClient.allocate(), /TurnClient is closed/)
   await assert.rejects(() => sockClient.refresh(), /TurnClient is closed/)
@@ -539,8 +547,8 @@ test('@dgram/turn TurnClient virtual socket DI, error responses, timeouts, forge
   for (let i = 0; i < MAX_PENDING_TURN_TX + 2; i++) {
     pendingPromises.push(blackhole.refresh(600).catch((e) => e.message))
   }
-  assert.equal(blackhole._pendingTx.size, MAX_PENDING_TURN_TX)
-  blackhole.close()
+  assert.equal(blackhole.pendingTxCount, MAX_PENDING_TURN_TX)
+  blackhole[Symbol.dispose]()
   const results = await Promise.all(pendingPromises)
   assert.ok(results.some((m) => m.includes('evicted')))
   assert.ok(results.some((m) => m.includes('closed')))
