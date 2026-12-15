@@ -195,6 +195,17 @@ export function createFakeClock (initialNow = 1000) {
         timers.delete(handle.id)
       }
     },
+    setInterval (fn, intervalMs) {
+      const id = nextId++
+      const step = Math.max(1, intervalMs)
+      timers.set(id, { due: now + step, interval: step, fn })
+      return { id, unref () {} }
+    },
+    clearInterval (handle) {
+      if (handle && typeof handle.id === 'number') {
+        timers.delete(handle.id)
+      }
+    },
     pendingCount () {
       return timers.size
     },
@@ -219,8 +230,12 @@ export function createFakeClock (initialNow = 1000) {
         }
         if (nextIdToRun === null) break
         const task = timers.get(nextIdToRun)
-        timers.delete(nextIdToRun)
         now = task.due
+        if (task.interval) {
+          task.due = now + task.interval
+        } else {
+          timers.delete(nextIdToRun)
+        }
         task.fn()
       }
       now = target

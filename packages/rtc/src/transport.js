@@ -1,61 +1,35 @@
-import dgram from 'node:dgram'
-import os from 'node:os'
 import { computeCandidatePriority } from '@dgram/sdp'
 import { IceLiteAgent } from '@dgram/stun'
+import { IceAgent } from '@dgram/ice'
 import { DtlsSession } from '@dgram/dtls'
 import { SctpAssociation } from '@dgram/sctp'
 import { classifyPacket } from './demux.js'
-
-export const DEFAULT_RTC_TIMERS = {
-  now: () => Date.now(),
-  setTimeout: (fn, ms) => {
-    const h = setTimeout(fn, ms)
-    h?.unref?.()
-    return h
-  },
-  clearTimeout: (h) => clearTimeout(h),
-  setInterval: (fn, ms) => {
-    const h = setInterval(fn, ms)
-    h?.unref?.()
-    return h
-  },
-  clearInterval: (h) => clearInterval(h)
-}
-
-export function defaultDiscoverAddresses () {
-  const addrs = ['127.0.0.1']
-  const nets = os.networkInterfaces()
-  for (const list of Object.values(nets)) {
-    if (!list) continue
-    for (const info of list) {
-      if (info.family === 'IPv4' && !info.internal && !addrs.includes(info.address)) {
-        addrs.push(info.address)
-      }
-    }
-  }
-  return addrs
-}
-
-export function defaultCreateSocket () {
-  return dgram.createSocket('udp4')
-}
-
-function isIpv4Literal (addr) {
-  return /^\d{1,3}(\.\d{1,3}){3}$/.test(addr)
-}
+import {
+  DEFAULT_RTC_TIMERS,
+  defaultCreateSocket,
+  defaultDiscoverAddresses,
+  isIpv4Literal
+} from './ports.js'
 
 export class RtcTransport {
   constructor ({
     iceUfrag,
     icePwd,
+    iceServers = [],
+    iceTransportPolicy = 'all',
+    useFullIce = false,
+    aggressiveNomination = false,
     createSocket = defaultCreateSocket,
     discoverAddresses = defaultDiscoverAddresses,
     timers = DEFAULT_RTC_TIMERS,
-    onIceConnected
+    onIceConnected,
+    onIceFailed
   }) {
+    this.useFullIce = Boolean(useFullIce)
     this.createSocket = createSocket
     this.discoverAddresses = discoverAddresses
     this.timers = timers === DEFAULT_RTC_TIMERS ? DEFAULT_RTC_TIMERS : { ...DEFAULT_RTC_TIMERS, ...timers }
+    this.onIceFailed = onIceFailed
 
     this.localCandidates = []
     this.remoteCandidates = []
@@ -69,18 +43,39 @@ export class RtcTransport {
     this._earlyDtlsPackets = []
     this._iceProbeTimer = null
 
-    this.ice = new IceLiteAgent({
-      localUfrag: iceUfrag,
-      localPwd: icePwd,
-      onPeerSelected: (peer) => {
-        this.remoteEndpoint = { address: peer.address, port: peer.port }
-        this.stopIceProbing()
-        onIceConnected()
-        if (this.dtls && this.dtls.role === 'client' && this.dtls.state === 'new') {
-          this.dtls.start()
-        }
+    const handleSelected = (peer) => {
+      this.remoteEndpoint = { address: peer.address, port: peer.port }
+      this.stopIceProbing()
+      onIceConnected()
+      if (this.dtls && this.dtls.role === 'client' && this.dtls.state === 'new') {
+        this.dtls.start()
       }
-    })
+    }
+
+    if (this.useFullIce) {
+      this.ice = new IceAgent({
+        localUfrag: iceUfrag,
+        localPwd: icePwd,
+        iceServers,
+        iceTransportPolicy,
+        aggressiveNomination,
+        createSocket: this.createSocket,
+        discoverAddresses: this.discoverAddresses,
+        timers: this.timers,
+        onPeerSelected: handleSelected,
+        onData: (msg, rinfo) => this._onPayloadPacket(msg, rinfo)
+      })
+      this.ice.on('statechange', (state) => {
+        if (state === 'failed') this.onIceFailed?.()
+      })
+    } else {
+      this.ice = new IceLiteAgent({
+        localUfrag: iceUfrag,
+        localPwd: icePwd,
+        timers: this.timers,
+        onPeerSelected: handleSelected
+      })
+    }
   }
 
   get selectedPeer () {
@@ -92,7 +87,13 @@ export class RtcTransport {
   }
 
   registerRemoteCandidate (cand) {
-    if (cand.protocol !== 'udp' || !isIpv4Literal(cand.address)) return
+    if (cand.protocol !== 'udp') return
+    if (this.useFullIce) {
+      this.remoteCandidates.push(cand)
+      this.ice.addRemoteCandidate(cand)
+      return
+    }
+    if (!isIpv4Literal(cand.address)) return
     this.remoteCandidates.push(cand)
     if (!this.remoteEndpoint) {
       this.remoteEndpoint = { address: cand.address, port: cand.port }
@@ -102,6 +103,11 @@ export class RtcTransport {
   }
 
   async ensureSocketBound () {
+    if (this.useFullIce) {
+      this.localCandidates = await this.ice.gatherCandidates()
+      this.socket = this.ice.socket
+      return
+    }
     if (this.socket && this.localCandidates.length > 0) return
     if (this._bindPromise) return this._bindPromise
 
@@ -147,6 +153,7 @@ export class RtcTransport {
 
   startProtocols ({
     dtlsRole,
+    isOfferer = dtlsRole === 'server',
     certificate,
     remoteFingerprint,
     localSctpPort,
@@ -171,15 +178,11 @@ export class RtcTransport {
       remotePort: remoteSctpPort,
       timers: this.timers,
       sendPacket: (pkt) => {
-        if (this.dtls && this.dtls.state === 'connected') {
-          this.dtls.send(pkt)
-        }
+        if (this.dtls && this.dtls.state === 'connected') this.dtls.send(pkt)
       }
     })
 
-    for (const sid of reservedStreams) {
-      this.sctp.reserveStreamId(sid)
-    }
+    for (const sid of reservedStreams) this.sctp.reserveStreamId(sid)
     callbacks.onInitSctp?.(this.sctp)
 
     this.dtls.on('connect', () => {
@@ -199,37 +202,43 @@ export class RtcTransport {
     this.sctp.on('close', callbacks.onSctpClose)
 
     if (this._earlyDtlsPackets.length > 0) {
-      for (const pkt of this._earlyDtlsPackets.splice(0)) {
-        this.dtls.handlePacket(pkt)
-      }
+      for (const pkt of this._earlyDtlsPackets.splice(0)) this.dtls.handlePacket(pkt)
     }
 
-    if (remoteIceLite && isDtlsClient && !this.ice.selectedPeer) {
+    if (this.useFullIce) {
+      this.ice.setRole(remoteIceLite || isOfferer ? 'controlling' : 'controlled')
+      this.ice.setRemoteCredentials({
+        remoteUfrag: this.ice.remoteUfrag,
+        remotePwd: this.ice.remotePwd,
+        remoteIceLite
+      })
+      this.ice.startChecks()
+    } else if (remoteIceLite && isDtlsClient && !this.ice.selectedPeer) {
       this.startIceProbing()
     }
-    if (isDtlsClient && this.ice.selectedPeer) {
-      this.dtls.start()
-    }
+    if (isDtlsClient && this.ice.selectedPeer) this.dtls.start()
   }
 
   _onUdpPacket (msg, rinfo) {
     if (this.closed) return
     const kind = classifyPacket(msg)
-
     if (kind === 'stun') {
       const reply = this.ice.handlePacket(msg, rinfo)
       if (reply) this.sendUdp(reply, rinfo.address, rinfo.port)
       return
     }
+    this._onPayloadPacket(msg, rinfo)
+  }
 
+  _onPayloadPacket (msg, rinfo) {
+    if (this.closed) return
+    const kind = classifyPacket(msg)
     if (kind === 'dtls') {
       if (!this.remoteEndpoint || this.ice.selectedPeer === null) {
         this.remoteEndpoint = { address: rinfo.address, port: rinfo.port }
       }
       if (!this.dtls) {
-        if (this._earlyDtlsPackets.length < 32) {
-          this._earlyDtlsPackets.push(new Uint8Array(msg))
-        }
+        if (this._earlyDtlsPackets.length < 32) this._earlyDtlsPackets.push(new Uint8Array(msg))
         return
       }
       this.dtls.handlePacket(msg)
@@ -239,16 +248,11 @@ export class RtcTransport {
   startIceProbing () {
     this.stopIceProbing()
     const sendProbe = () => {
-      if (this.ice.selectedPeer || this.closed) {
-        this.stopIceProbing()
-        return
-      }
+      if (this.ice.selectedPeer || this.closed) return this.stopIceProbing()
       const targets = this.remoteCandidates.length > 0
         ? this.remoteCandidates
         : (this.remoteEndpoint ? [this.remoteEndpoint] : [])
-      for (const t of targets) {
-        this.sendUdp(this.ice.buildBindingRequest(), t.address, t.port)
-      }
+      for (const t of targets) this.sendUdp(this.ice.buildBindingRequest(), t.address, t.port)
     }
     sendProbe()
     this._iceProbeTimer = this.timers.setInterval(sendProbe, 30)
@@ -263,30 +267,26 @@ export class RtcTransport {
   }
 
   sendToPeer (bytes) {
+    if (this.useFullIce) return this.ice.sendToPeer(bytes)
     const target = this.ice.selectedPeer || this.remoteEndpoint
     if (target) this.sendUdp(bytes, target.address, target.port)
   }
 
   sendUdp (bytes, address, port) {
     if (!this.socket || this.closed) return
-    try {
-      this.socket.send(bytes, port, address)
-    } catch {}
+    try { this.socket.send(bytes, port, address) } catch {}
   }
 
   close () {
     if (this.closed) return
     this.closed = true
     this.stopIceProbing()
-    if (this.sctp) {
-      this.sctp.close()
-      this.sctp = null
-    }
-    if (this.dtls) {
-      this.dtls.close()
-      this.dtls = null
-    }
-    if (this.socket) {
+    if (this.sctp) { this.sctp.close(); this.sctp = null }
+    if (this.dtls) { this.dtls.close(); this.dtls = null }
+    if (this.useFullIce) {
+      this.ice.close()
+      this.socket = null
+    } else if (this.socket) {
       try { this.socket.close() } catch {}
       this.socket = null
     }

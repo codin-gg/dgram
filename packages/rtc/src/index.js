@@ -1,4 +1,5 @@
 export * from './demux.js'
+export * from './ports.js'
 export * from './channel.js'
 export * from './registry.js'
 export * from './transport.js'

@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@dgram/dtls": "^0.1.0",
+    "@dgram/ice": "^0.1.0",
     "@dgram/sctp": "^0.1.0",
     "@dgram/sdp": "^0.1.0",
     "@dgram/stun": "^0.1.0"

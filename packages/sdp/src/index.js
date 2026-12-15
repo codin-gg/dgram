@@ -40,7 +40,7 @@ export function parseCandidate (input) {
   }
   if (port < 1 || port > 65535) return null
 
-  return {
+  const out = {
     foundation: tokens[0],
     component,
     protocol: tokens[2].toLowerCase(),
@@ -50,6 +50,14 @@ export function parseCandidate (input) {
     type: tokens[7].toLowerCase(),
     raw: `candidate:${raw}`
   }
+  for (let i = 8; i + 1 < tokens.length; i += 2) {
+    if (tokens[i] === 'raddr') out.raddr = tokens[i + 1]
+    else if (tokens[i] === 'rport') {
+      const rp = Number(tokens[i + 1])
+      if (Number.isInteger(rp) && rp >= 0 && rp <= 65535) out.rport = rp
+    }
+  }
+  return out
 }
 
 export function formatCandidate (cand) {
@@ -63,7 +71,11 @@ export function formatCandidate (cand) {
   const protocol = (cand.protocol ?? 'udp').toLowerCase()
   const priority = cand.priority ?? computeCandidatePriority(65535, component)
   const type = (cand.type ?? 'host').toLowerCase()
-  return `candidate:${foundation} ${component} ${protocol} ${priority} ${cand.address} ${cand.port} typ ${type}`
+  let line = `candidate:${foundation} ${component} ${protocol} ${priority} ${cand.address} ${cand.port} typ ${type}`
+  if (cand.raddr !== undefined && cand.rport !== undefined) {
+    line += ` raddr ${cand.raddr} rport ${cand.rport}`
+  }
+  return line
 }
 
 export function parseSdp (sdp) {

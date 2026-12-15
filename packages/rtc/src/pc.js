@@ -14,12 +14,18 @@ export class RTCPeerConnection extends EventTarget {
     super()
     const {
       certificate = null,
+      iceServers = [],
+      iceTransportPolicy = 'all',
+      iceMode = null,
+      aggressiveNomination = false,
       createSocket,
       discoverAddresses,
       timers
     } = configuration || {}
 
     this._config = configuration
+    this._useFullIce = iceMode === 'full' || (Array.isArray(iceServers) && iceServers.length > 0)
+    this._iceLite = !this._useFullIce
     this._cert = certificate || generateSelfSignedCertificate()
     const creds = generateIceCredentials()
     this._iceUfrag = creds.iceUfrag
@@ -41,10 +47,18 @@ export class RTCPeerConnection extends EventTarget {
     this._transport = new RtcTransport({
       iceUfrag: this._iceUfrag,
       icePwd: this._icePwd,
+      iceServers,
+      iceTransportPolicy,
+      useFullIce: this._useFullIce,
+      aggressiveNomination,
       createSocket,
       discoverAddresses,
       timers,
-      onIceConnected: () => this._setIceConnectionState('connected')
+      onIceConnected: () => this._setIceConnectionState('connected'),
+      onIceFailed: () => {
+        this._setIceConnectionState('failed')
+        this._setConnectionState('failed')
+      }
     })
   }
 
@@ -82,7 +96,7 @@ export class RTCPeerConnection extends EventTarget {
       mid: '0',
       sctpPort: 5000,
       maxMessageSize: 262144,
-      iceLite: true,
+      iceLite: this._iceLite,
       candidates: this._transport.localCandidates
     })
     return { type: 'offer', sdp }
@@ -102,7 +116,7 @@ export class RTCPeerConnection extends EventTarget {
       mid: this._remoteParsed.mid || '0',
       sctpPort: 5000,
       maxMessageSize: 262144,
-      iceLite: true,
+      iceLite: this._iceLite,
       candidates: this._transport.localCandidates
     })
     return { type: 'answer', sdp }
@@ -127,7 +141,7 @@ export class RTCPeerConnection extends EventTarget {
         mid: parsed.mid || '0',
         sctpPort: parsed.sctpPort || 5000,
         maxMessageSize: parsed.maxMessageSize || 262144,
-        iceLite: true,
+        iceLite: this._iceLite,
         candidates: this._transport.localCandidates
       })
     }
@@ -200,6 +214,7 @@ export class RTCPeerConnection extends EventTarget {
 
     this._transport.startProtocols({
       dtlsRole,
+      isOfferer: this.localDescription?.type === 'offer',
       certificate: this._cert,
       remoteFingerprint: this._remoteParsed.fingerprint.value,
       localSctpPort: this._localParsed.sctpPort || 5000,

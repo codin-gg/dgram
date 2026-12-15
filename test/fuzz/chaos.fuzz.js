@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import { test, fuzz, wrap } from 'yieldx'
 import { DtlsSession, generateSelfSignedCertificate } from '@dgram/dtls'
+import { IceAgent, MAX_PENDING_ICE_CHECKS, computeFoundation, computeIcePriority } from '@dgram/ice'
 import {
   PPID_DCEP,
   SctpAssociation,
@@ -130,6 +131,7 @@ const withChaosContext = (tests) => wrap(
 export default function * chaosFuzzSuite () {
   const dtlsSeeds = makeSeeds(110, 0xd715c4a0)
   const sctpSeeds = makeSeeds(110, 0x5c79c4a0)
+  const iceSeeds = makeSeeds(80, 0x1ce0c4a0)
 
   yield test`@dgram/dtls 110 seeded adversarial chaos permutations (10-35% loss, dup, reorder, RTO jumps)`(function * () {
     yield * withChaosContext(
@@ -340,6 +342,149 @@ export default function * chaosFuzzSuite () {
 
           assert.deepEqual([...resets].sort(), [`C:${s0}`, `C:${s1}`, `S:${s0}`, `S:${s1}`])
           assert.equal(clock.pendingCount(), 0)
+        }
+      )
+    )
+  })
+
+  yield test`@dgram/ice 80 seeded checklist role-conflict (487), trickle & loss/reorder chaos permutations`(function * () {
+    yield * withChaosContext(
+      fuzz(
+        iceSeeds,
+        (seed) => `ice checklist 487 conflict + loss/reorder convergence seed=0x${seed.toString(16)}`,
+        (seed, { clock, registerTeardown }) => {
+          const net = createChaosHarness(seed, clock)
+          const rng = net.rng
+
+          // Deliberately provoke 487 Role Conflict in ~75% of runs (both controlling or both controlled)
+          const roleMode = rng.int(0, 3)
+          const roleA = roleMode === 0 ? 'controlling' : (roleMode === 1 ? 'controlled' : 'controlling')
+          const roleB = roleMode === 0 ? 'controlling' : (roleMode === 1 ? 'controlled' : 'controlled')
+
+          const tieA = (BigInt(rng.nextU32()) << 32n) | BigInt(rng.nextU32())
+          let tieB = (BigInt(rng.nextU32()) << 32n) | BigInt(rng.nextU32())
+          if (tieA === tieB) tieB ^= 1n
+
+          const sockets = new Map()
+          const makeVirtualSock = (ip, port) => {
+            const handlers = new Map()
+            const sock = {
+              address: () => ({ address: ip, port, family: 'IPv4' }),
+              on (ev, fn) { handlers.set(ev, fn) },
+              once (ev, fn) { handlers.set(ev, fn) },
+              removeListener (ev) { handlers.delete(ev) },
+              bind (_p, _a, cb) { cb() },
+              close () {},
+              send (bytes, dstPort, dstAddr) {
+                const dst = sockets.get(`${dstAddr}:${dstPort}`)
+                if (!dst) return
+                net.send({
+                  handlePacket (pkt) {
+                    const onMsg = dst.handlers.get('message')
+                    if (onMsg) onMsg(pkt, { address: ip, port, family: 'IPv4' })
+                  }
+                }, bytes)
+              }
+            }
+            sockets.set(`${ip}:${port}`, { sock, handlers })
+            return sock
+          }
+
+          const ipA1 = '10.10.0.1'
+          const ipA2 = '198.51.100.10'
+          const portA = 41000 + rng.int(1, 500)
+          const ipB1 = '10.20.0.2'
+          const ipB2 = '203.0.113.20'
+          const portB = 51000 + rng.int(1, 500)
+
+          const sockA = makeVirtualSock(ipA1, portA)
+          sockets.set(`${ipA2}:${portA}`, sockets.get(`${ipA1}:${portA}`))
+          const sockB = makeVirtualSock(ipB1, portB)
+          sockets.set(`${ipB2}:${portB}`, sockets.get(`${ipB1}:${portB}`))
+
+          const rtoMs = rng.pick([80, 120, 160])
+          const taMs = rng.pick([15, 20, 30])
+
+          const agentA = new IceAgent({
+            role: roleA,
+            tieBreaker: tieA,
+            localUfrag: 'fuzzUfrA',
+            localPwd: 'fuzzPasswordAAAAAAAAAAAA',
+            aggressiveNomination: rng.bool(0.4),
+            taMs,
+            rtoMs,
+            maxRetransmits: 12,
+            socket: sockA,
+            timers: clock
+          })
+          sockA.on('message', (pkt, rinfo) => agentA.handlePacket(pkt, rinfo))
+
+          const agentB = new IceAgent({
+            role: roleB,
+            tieBreaker: tieB,
+            localUfrag: 'fuzzUfrB',
+            localPwd: 'fuzzPasswordBBBBBBBBBBBB',
+            aggressiveNomination: rng.bool(0.4),
+            taMs,
+            rtoMs,
+            maxRetransmits: 12,
+            socket: sockB,
+            timers: clock
+          })
+          sockB.on('message', (pkt, rinfo) => agentB.handlePacket(pkt, rinfo))
+
+          registerTeardown(() => {
+            net.queue.length = 0
+            agentA.close()
+            agentB.close()
+          })
+
+          const candsA = [
+            { foundation: computeFoundation('host', ipA1), component: 1, protocol: 'udp', priority: computeIcePriority('host', 65535), address: ipA1, port: portA, type: 'host', baseAddress: ipA1, basePort: portA },
+            { foundation: computeFoundation('srflx', ipA1, '203.0.113.1'), component: 1, protocol: 'udp', priority: computeIcePriority('srflx', 65535), address: ipA2, port: portA, type: 'srflx', raddr: ipA1, rport: portA, baseAddress: ipA1, basePort: portA }
+          ]
+          const candsB = [
+            { foundation: computeFoundation('host', ipB1), component: 1, protocol: 'udp', priority: computeIcePriority('host', 65535), address: ipB1, port: portB, type: 'host', baseAddress: ipB1, basePort: portB },
+            { foundation: computeFoundation('srflx', ipB1, '203.0.113.1'), component: 1, protocol: 'udp', priority: computeIcePriority('srflx', 65535), address: ipB2, port: portB, type: 'srflx', raddr: ipB1, rport: portB, baseAddress: ipB1, basePort: portB }
+          ]
+          for (const c of candsA) agentA._registerLocalCandidate(c)
+          for (const c of candsB) agentB._registerLocalCandidate(c)
+
+          agentA.setRemoteCredentials({ remoteUfrag: 'fuzzUfrB', remotePwd: 'fuzzPasswordBBBBBBBBBBBB' })
+          agentB.setRemoteCredentials({ remoteUfrag: 'fuzzUfrA', remotePwd: 'fuzzPasswordAAAAAAAAAAAA' })
+
+          // Shuffle remote candidate trickle order
+          for (const c of rng.shuffle([...candsB])) agentA.addRemoteCandidate(c)
+          for (const c of rng.shuffle([...candsA])) agentB.addRemoteCandidate(c)
+
+          net.drainReady()
+          for (let tick = 0; tick < 400 && (agentA.state !== 'completed' || agentB.state !== 'completed'); tick++) {
+            assert.ok(agentA._pendingChecks.size <= MAX_PENDING_ICE_CHECKS)
+            assert.ok(agentB._pendingChecks.size <= MAX_PENDING_ICE_CHECKS)
+            net.stepSimulation(taMs)
+          }
+
+          assert.equal(agentA.state, 'completed', `ICE agentA failed to complete under seed=0x${seed.toString(16)}`)
+          assert.equal(agentB.state, 'completed', `ICE agentB failed to complete under seed=0x${seed.toString(16)}`)
+          assert.notEqual(agentA.role, agentB.role, `ICE role conflict unresolved under seed=0x${seed.toString(16)}`)
+          if (roleA === roleB) {
+            const expectedControlling = tieA > tieB ? agentA : agentB
+            assert.equal(expectedControlling.role, 'controlling')
+          }
+          assert.ok(agentA.nominatedPair)
+          assert.ok(agentB.nominatedPair)
+
+          // Verify post-nomination bidirectional application payload delivery
+          net.setChaos(false)
+          const inboxA = []
+          const inboxB = []
+          agentA.on('data', (b) => inboxA.push(Buffer.from(b).toString('utf8')))
+          agentB.on('data', (b) => inboxB.push(Buffer.from(b).toString('utf8')))
+          agentA.sendToPeer(Buffer.from('ice-a2b'))
+          agentB.sendToPeer(Buffer.from('ice-b2a'))
+          net.drainReady()
+          assert.deepEqual(inboxB, ['ice-a2b'])
+          assert.deepEqual(inboxA, ['ice-b2a'])
         }
       )
     )

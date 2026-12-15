@@ -1,0 +1,27 @@
+{
+  "name": "@dgram/ice",
+  "version": "0.1.0",
+  "description": "Zero-dependency RFC 8445 Full ICE agent with STUN srflx and TURN relay support",
+  "license": "0BSD",
+  "type": "module",
+  "files": [
+    "src"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codin-gg/dgram.git",
+    "directory": "packages/ice"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*.js"
+  },
+  "dependencies": {
+    "@dgram/sdp": "^0.1.0",
+    "@dgram/stun": "^0.1.0",
+    "@dgram/turn": "^0.1.0"
+  }
+}
