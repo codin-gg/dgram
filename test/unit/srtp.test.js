@@ -20,7 +20,7 @@ import {
 } from '@dgram/srtp'
 import { DtlsSession, exportDtlsSrtpKeys, exportKeyingMaterial, generateSelfSignedCertificate } from '@dgram/dtls'
 import { RTCPeerConnection } from '@dgram/rtc'
-import { createFakeClock } from './fuzz/prng.js'
+import { createFakeClock } from '../fuzz/prng.js'
 
 test('@dgram/srtp matches official IETF RFC 3711 Appendix B.3 KDF and RFC 7714 Section 16.1.1 AEAD-AES-128-GCM vectors', () => {
   // 1. Official RFC 3711 Appendix B.3 AES-128-CM Key Derivation Test Vector

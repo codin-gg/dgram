@@ -44,7 +44,7 @@ import {
   isChannelData
 } from '@dgram/turn'
 import { RTCPeerConnection } from '@dgram/rtc'
-import { createFakeClock } from './fuzz/prng.js'
+import { createFakeClock } from '../fuzz/prng.js'
 
 function createVirtualNatNetwork () {
   const endpoints = new Map()
