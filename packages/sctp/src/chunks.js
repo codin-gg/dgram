@@ -1,5 +1,4 @@
-import { Buffer } from 'node:buffer'
-import { crc32c } from './crc32c.js'
+import { crc32cSctp } from './crc32c.js'
 
 export const SCTP_COMMON_HEADER_LENGTH = 12
 
@@ -32,53 +31,70 @@ export const PARAM_FORWARD_TSN_SUPPORTED = 0xc000
 export const RECONFIG_SUCCESS_NOTHING_TO_DO = 0
 export const RECONFIG_SUCCESS_PERFORMED = 1
 
-function pad4 (len) {
-  return (len + 3) & ~3
+export const pad4 = (len) => (len + 3) & ~3
+export const viewOf = (u8) => new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
+
+function concatBytes (parts) {
+  let total = 0
+  for (const p of parts) total += p.byteLength
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
 }
 
-function encodeTlvParam (type, valueBytes) {
-  const len = 4 + valueBytes.length
-  const out = Buffer.alloc(pad4(len))
-  out.writeUInt16BE(type, 0)
-  out.writeUInt16BE(len, 2)
+export function encodeTlvParam (type, valueBytes) {
+  const len = 4 + valueBytes.byteLength
+  const out = new Uint8Array(pad4(len))
+  const dv = viewOf(out)
+  dv.setUint16(0, type, false)
+  dv.setUint16(2, len, false)
   out.set(valueBytes, 4)
   return out
 }
 
 export function wrapChunk (type, flags, bodyBytes) {
-  const len = 4 + bodyBytes.length
-  const out = Buffer.alloc(pad4(len))
+  const len = 4 + bodyBytes.byteLength
+  const out = new Uint8Array(pad4(len))
   out[0] = type
   out[1] = flags
-  out.writeUInt16BE(len, 2)
+  viewOf(out).setUint16(2, len, false)
   out.set(bodyBytes, 4)
   return out
 }
 
 export function encodeDataChunk ({ tsn, streamId, streamSeq = 0, ppid, userData, flags = 0x03 }) {
-  const body = Buffer.alloc(12 + userData.length)
-  body.writeUInt32BE(tsn >>> 0, 0)
-  body.writeUInt16BE(streamId & 0xffff, 4)
-  body.writeUInt16BE(streamSeq & 0xffff, 6)
-  body.writeUInt32BE(ppid >>> 0, 8)
-  body.set(userData, 12)
-  return wrapChunk(CHUNK_DATA, flags, body)
+  const len = 16 + userData.byteLength
+  const out = new Uint8Array(pad4(len))
+  const dv = viewOf(out)
+  out[0] = CHUNK_DATA
+  out[1] = flags
+  dv.setUint16(2, len, false)
+  dv.setUint32(4, tsn >>> 0, false)
+  dv.setUint16(8, streamId & 0xffff, false)
+  dv.setUint16(10, streamSeq & 0xffff, false)
+  dv.setUint32(12, ppid >>> 0, false)
+  out.set(userData, 16)
+  return out
 }
 
 export function decodeDataChunk (flags, body) {
-  if (body.length < 13) return null
-  const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+  if (body.byteLength < 13) return null
+  const dv = viewOf(body)
   return {
     type: CHUNK_DATA,
     flags,
     unordered: (flags & DATA_FLAG_UNORDERED) !== 0,
     begin: (flags & DATA_FLAG_BEGIN) !== 0,
     end: (flags & DATA_FLAG_END) !== 0,
-    tsn: view.readUInt32BE(0),
-    streamId: view.readUInt16BE(4),
-    streamSeq: view.readUInt16BE(6),
-    ppid: view.readUInt32BE(8),
-    userData: body.slice(12)
+    tsn: dv.getUint32(0, false),
+    streamId: dv.getUint16(4, false),
+    streamSeq: dv.getUint16(6, false),
+    ppid: dv.getUint32(8, false),
+    userData: body.subarray(12)
   }
 }
 
@@ -93,233 +109,186 @@ export function encodeInitChunk ({
 }) {
   const params = [
     encodeTlvParam(PARAM_FORWARD_TSN_SUPPORTED, new Uint8Array(0)),
-    encodeTlvParam(PARAM_SUPPORTED_EXTENSIONS, new Uint8Array([CHUNK_RECONFIG, CHUNK_FORWARD_TSN]))
+    encodeTlvParam(PARAM_SUPPORTED_EXTENSIONS, new Uint8Array([CHUNK_RECONFIG, CHUNK_FORWARD_TSN])),
+    ...(isAck && stateCookie ? [encodeTlvParam(PARAM_STATE_COOKIE, stateCookie)] : [])
   ]
-  if (isAck && stateCookie) {
-    params.push(encodeTlvParam(PARAM_STATE_COOKIE, stateCookie))
-  }
-  const paramBytes = Buffer.concat(params)
-
-  const body = Buffer.alloc(16 + paramBytes.length)
-  body.writeUInt32BE(initiateTag >>> 0, 0)
-  body.writeUInt32BE(aRwnd >>> 0, 4)
-  body.writeUInt16BE(numOutboundStreams & 0xffff, 8)
-  body.writeUInt16BE(numInboundStreams & 0xffff, 10)
-  body.writeUInt32BE(initialTsn >>> 0, 12)
+  const paramBytes = concatBytes(params)
+  const body = new Uint8Array(16 + paramBytes.byteLength)
+  const dv = viewOf(body)
+  dv.setUint32(0, initiateTag >>> 0, false)
+  dv.setUint32(4, aRwnd >>> 0, false)
+  dv.setUint16(8, numOutboundStreams & 0xffff, false)
+  dv.setUint16(10, numInboundStreams & 0xffff, false)
+  dv.setUint32(12, initialTsn >>> 0, false)
   body.set(paramBytes, 16)
   return wrapChunk(isAck ? CHUNK_INIT_ACK : CHUNK_INIT, 0, body)
 }
 
 export function decodeInitChunk (type, body) {
-  if (body.length < 16) return null
-  const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
-  const initiateTag = view.readUInt32BE(0)
-  const aRwnd = view.readUInt32BE(4)
-  const numOutboundStreams = view.readUInt16BE(8)
-  const numInboundStreams = view.readUInt16BE(10)
-  const initialTsn = view.readUInt32BE(12)
+  if (body.byteLength < 16) return null
+  const dv = viewOf(body)
+  const initiateTag = dv.getUint32(0, false)
+  const aRwnd = dv.getUint32(4, false)
+  const numOutboundStreams = dv.getUint16(8, false)
+  const numInboundStreams = dv.getUint16(10, false)
+  const initialTsn = dv.getUint32(12, false)
   if (initiateTag === 0 || numOutboundStreams === 0 || numInboundStreams === 0) return null
 
   let stateCookie = null
   let forwardTsnSupported = false
   const supportedExtensions = []
-
   let off = 16
-  while (off + 4 <= body.length) {
-    const pType = view.readUInt16BE(off)
-    const pLen = view.readUInt16BE(off + 2)
-    if (pLen < 4 || off + pLen > body.length) break
+  while (off + 4 <= body.byteLength) {
+    const pType = dv.getUint16(off, false)
+    const pLen = dv.getUint16(off + 2, false)
+    if (pLen < 4 || off + pLen > body.byteLength) break
     const pVal = body.subarray(off + 4, off + pLen)
-    if (pType === PARAM_STATE_COOKIE) {
-      stateCookie = new Uint8Array(pVal)
-    } else if (pType === PARAM_FORWARD_TSN_SUPPORTED) {
-      forwardTsnSupported = true
-    } else if (pType === PARAM_SUPPORTED_EXTENSIONS) {
-      for (const ext of pVal) supportedExtensions.push(ext)
-    }
+    if (pType === PARAM_STATE_COOKIE) stateCookie = new Uint8Array(pVal)
+    else if (pType === PARAM_FORWARD_TSN_SUPPORTED) forwardTsnSupported = true
+    else if (pType === PARAM_SUPPORTED_EXTENSIONS) supportedExtensions.push(...pVal)
     off += pad4(pLen)
   }
 
-  return {
-    type,
-    initiateTag,
-    aRwnd,
-    numOutboundStreams,
-    numInboundStreams,
-    initialTsn,
-    stateCookie,
-    forwardTsnSupported,
-    supportedExtensions
-  }
+  return { type, initiateTag, aRwnd, numOutboundStreams, numInboundStreams, initialTsn, stateCookie, forwardTsnSupported, supportedExtensions }
 }
 
 export function encodeSackChunk ({ cumulativeTsnAck, aRwnd = 1048576, gapAckBlocks = [], dupTsns = [] }) {
-  const body = Buffer.alloc(12 + gapAckBlocks.length * 4 + dupTsns.length * 4)
-  body.writeUInt32BE(cumulativeTsnAck >>> 0, 0)
-  body.writeUInt32BE(aRwnd >>> 0, 4)
-  body.writeUInt16BE(gapAckBlocks.length, 8)
-  body.writeUInt16BE(dupTsns.length, 10)
-
+  const body = new Uint8Array(12 + gapAckBlocks.length * 4 + dupTsns.length * 4)
+  const dv = viewOf(body)
+  dv.setUint32(0, cumulativeTsnAck >>> 0, false)
+  dv.setUint32(4, aRwnd >>> 0, false)
+  dv.setUint16(8, gapAckBlocks.length, false)
+  dv.setUint16(10, dupTsns.length, false)
   let off = 12
   for (const [start, end] of gapAckBlocks) {
-    body.writeUInt16BE(start & 0xffff, off)
-    body.writeUInt16BE(end & 0xffff, off + 2)
+    dv.setUint16(off, start & 0xffff, false)
+    dv.setUint16(off + 2, end & 0xffff, false)
     off += 4
   }
   for (const dup of dupTsns) {
-    body.writeUInt32BE(dup >>> 0, off)
+    dv.setUint32(off, dup >>> 0, false)
     off += 4
   }
   return wrapChunk(CHUNK_SACK, 0, body)
 }
 
 export function decodeSackChunk (body) {
-  if (body.length < 12) return null
-  const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
-  const cumulativeTsnAck = view.readUInt32BE(0)
-  const aRwnd = view.readUInt32BE(4)
-  const numGap = view.readUInt16BE(8)
-  const numDup = view.readUInt16BE(10)
-  if (12 + numGap * 4 + numDup * 4 > body.length) return null
+  if (body.byteLength < 12) return null
+  const dv = viewOf(body)
+  const cumulativeTsnAck = dv.getUint32(0, false)
+  const aRwnd = dv.getUint32(4, false)
+  const numGap = dv.getUint16(8, false)
+  const numDup = dv.getUint16(10, false)
+  if (12 + numGap * 4 + numDup * 4 > body.byteLength) return null
 
   const gapAckBlocks = []
   let off = 12
   for (let i = 0; i < numGap; i++) {
-    gapAckBlocks.push([view.readUInt16BE(off), view.readUInt16BE(off + 2)])
+    gapAckBlocks.push([dv.getUint16(off, false), dv.getUint16(off + 2, false)])
     off += 4
   }
   const dupTsns = []
   for (let i = 0; i < numDup; i++) {
-    dupTsns.push(view.readUInt32BE(off))
+    dupTsns.push(dv.getUint32(off, false))
     off += 4
   }
-
   return { type: CHUNK_SACK, cumulativeTsnAck, aRwnd, gapAckBlocks, dupTsns }
 }
 
-export function encodeOutgoingSsnResetChunk ({ reconfigRequestSeq, reconfigResponseSeq, sendNextTsn, streams }) {
-  const val = Buffer.alloc(12 + streams.length * 2)
-  val.writeUInt32BE(reconfigRequestSeq >>> 0, 0)
-  val.writeUInt32BE(reconfigResponseSeq >>> 0, 4)
-  val.writeUInt32BE(sendNextTsn >>> 0, 8)
-  for (let i = 0; i < streams.length; i++) {
-    val.writeUInt16BE(streams[i] & 0xffff, 12 + i * 2)
-  }
-  return wrapChunk(CHUNK_RECONFIG, 0, encodeTlvParam(PARAM_OUTGOING_SSN_RESET_REQ, val))
-}
-
-export function encodeReconfigResponseChunk ({ reconfigResponseSeq, result = RECONFIG_SUCCESS_PERFORMED }) {
-  const val = Buffer.alloc(8)
-  val.writeUInt32BE(reconfigResponseSeq >>> 0, 0)
-  val.writeUInt32BE(result >>> 0, 4)
-  return wrapChunk(CHUNK_RECONFIG, 0, encodeTlvParam(PARAM_RECONFIG_RESPONSE, val))
-}
-
-export function decodeReconfigChunk (body) {
-  const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength)
+export function decodeReconfigParams (body) {
+  const dv = viewOf(body)
   const params = []
   let off = 0
-
-  while (off + 4 <= body.length) {
-    const pType = view.readUInt16BE(off)
-    const pLen = view.readUInt16BE(off + 2)
-    if (pLen < 4 || off + pLen > body.length) break
+  while (off + 4 <= body.byteLength) {
+    const pType = dv.getUint16(off, false)
+    const pLen = dv.getUint16(off + 2, false)
+    if (pLen < 4 || off + pLen > body.byteLength) break
     const pEnd = off + pLen
-
     if (pType === PARAM_OUTGOING_SSN_RESET_REQ && pLen >= 16) {
-      const reconfigRequestSeq = view.readUInt32BE(off + 4)
-      const reconfigResponseSeq = view.readUInt32BE(off + 8)
-      const sendNextTsn = view.readUInt32BE(off + 12)
       const streams = []
-      for (let s = off + 16; s + 1 < pEnd; s += 2) {
-        streams.push(view.readUInt16BE(s))
-      }
-      params.push({ paramType: pType, reconfigRequestSeq, reconfigResponseSeq, sendNextTsn, streams })
+      for (let s = off + 16; s + 1 < pEnd; s += 2) streams.push(dv.getUint16(s, false))
+      params.push({
+        paramType: pType,
+        reconfigRequestSeq: dv.getUint32(off + 4, false),
+        reconfigResponseSeq: dv.getUint32(off + 8, false),
+        sendNextTsn: dv.getUint32(off + 12, false),
+        streams
+      })
     } else if (pType === PARAM_INCOMING_SSN_RESET_REQ && pLen >= 8) {
-      const reconfigRequestSeq = view.readUInt32BE(off + 4)
       const streams = []
-      for (let s = off + 8; s + 1 < pEnd; s += 2) {
-        streams.push(view.readUInt16BE(s))
-      }
-      params.push({ paramType: pType, reconfigRequestSeq, streams })
+      for (let s = off + 8; s + 1 < pEnd; s += 2) streams.push(dv.getUint16(s, false))
+      params.push({ paramType: pType, reconfigRequestSeq: dv.getUint32(off + 4, false), streams })
     } else if (pType === PARAM_RECONFIG_RESPONSE && pLen >= 12) {
       params.push({
         paramType: pType,
-        reconfigResponseSeq: view.readUInt32BE(off + 4),
-        result: view.readUInt32BE(off + 8)
+        reconfigResponseSeq: dv.getUint32(off + 4, false),
+        result: dv.getUint32(off + 8, false)
       })
     }
-
     off += pad4(pLen)
   }
-
   return { type: CHUNK_RECONFIG, params }
 }
 
 export function encodeSctpPacket ({ srcPort = 5000, dstPort = 5000, verificationTag = 0, chunks }) {
-  const body = Buffer.concat(chunks)
-  const pkt = Buffer.alloc(SCTP_COMMON_HEADER_LENGTH + body.length)
-  pkt.writeUInt16BE(srcPort & 0xffff, 0)
-  pkt.writeUInt16BE(dstPort & 0xffff, 2)
-  pkt.writeUInt32BE(verificationTag >>> 0, 4)
-  pkt.writeUInt32LE(0, 8)
-  pkt.set(body, SCTP_COMMON_HEADER_LENGTH)
-
-  // RFC 3309 / RFC 4960 Appendix B: Castagnoli CRC32c written little-endian into bytes 8..11
-  const sum = crc32c(pkt)
-  pkt.writeUInt32LE(sum, 8)
-  return new Uint8Array(pkt.buffer, pkt.byteOffset, pkt.byteLength)
+  let bodyLen = 0
+  for (const c of chunks) bodyLen += c.byteLength
+  const pkt = new Uint8Array(SCTP_COMMON_HEADER_LENGTH + bodyLen)
+  const dv = viewOf(pkt)
+  dv.setUint16(0, srcPort & 0xffff, false)
+  dv.setUint16(2, dstPort & 0xffff, false)
+  dv.setUint32(4, verificationTag >>> 0, false)
+  let off = SCTP_COMMON_HEADER_LENGTH
+  for (const c of chunks) {
+    pkt.set(c, off)
+    off += c.byteLength
+  }
+  dv.setUint32(8, crc32cSctp(pkt), true)
+  return pkt
 }
 
 export function decodeSctpPacket (input) {
   const buf = input instanceof Uint8Array ? input : new Uint8Array(input)
-  if (buf.length < SCTP_COMMON_HEADER_LENGTH + 4) return null
+  if (buf.byteLength < SCTP_COMMON_HEADER_LENGTH + 4) return null
+  const dv = viewOf(buf)
+  if (crc32cSctp(buf) !== dv.getUint32(8, true)) return null
 
-  const view = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
-  const expectedChecksum = view.readUInt32LE(8)
-  const copy = Buffer.from(buf)
-  copy.writeUInt32LE(0, 8)
-  if (crc32c(copy) !== expectedChecksum) return null
-
-  const srcPort = view.readUInt16BE(0)
-  const dstPort = view.readUInt16BE(2)
-  const verificationTag = view.readUInt32BE(4)
-
+  const srcPort = dv.getUint16(0, false)
+  const dstPort = dv.getUint16(2, false)
+  const verificationTag = dv.getUint32(4, false)
   const chunks = []
   let off = SCTP_COMMON_HEADER_LENGTH
-  while (off + 4 <= buf.length) {
+
+  while (off + 4 <= buf.byteLength) {
     const type = buf[off]
     const flags = buf[off + 1]
-    const len = view.readUInt16BE(off + 2)
-    if (len < 4 || off + len > buf.length) return null
-    const chunkBody = buf.subarray(off + 4, off + len)
+    const len = dv.getUint16(off + 2, false)
+    if (len < 4 || off + len > buf.byteLength) return null
+    const body = buf.subarray(off + 4, off + len)
 
     if (type === CHUNK_DATA) {
-      const d = decodeDataChunk(flags, chunkBody)
+      const d = decodeDataChunk(flags, body)
       if (!d) return null
       chunks.push(d)
     } else if (type === CHUNK_INIT || type === CHUNK_INIT_ACK) {
-      const init = decodeInitChunk(type, chunkBody)
+      const init = decodeInitChunk(type, body)
       if (!init) return null
       chunks.push(init)
     } else if (type === CHUNK_SACK) {
-      const sack = decodeSackChunk(chunkBody)
+      const sack = decodeSackChunk(body)
       if (!sack) return null
       chunks.push(sack)
     } else if (type === CHUNK_HEARTBEAT || type === CHUNK_HEARTBEAT_ACK) {
-      chunks.push({ type, flags, info: new Uint8Array(chunkBody) })
+      chunks.push({ type, flags, info: body })
     } else if (type === CHUNK_COOKIE_ECHO) {
-      chunks.push({ type, flags, cookie: new Uint8Array(chunkBody) })
-    } else if (type === CHUNK_COOKIE_ACK || type === CHUNK_ABORT || type === CHUNK_SHUTDOWN_ACK || type === CHUNK_SHUTDOWN_COMPLETE) {
-      chunks.push({ type, flags, body: new Uint8Array(chunkBody) })
-    } else if (type === CHUNK_SHUTDOWN && chunkBody.length >= 4) {
-      chunks.push({ type, flags, cumulativeTsnAck: view.readUInt32BE(off + 4) })
+      chunks.push({ type, flags, cookie: body })
+    } else if (type === CHUNK_SHUTDOWN && body.byteLength >= 4) {
+      chunks.push({ type, flags, cumulativeTsnAck: dv.getUint32(off + 4, false) })
     } else if (type === CHUNK_RECONFIG) {
-      chunks.push(decodeReconfigChunk(chunkBody))
+      chunks.push(decodeReconfigParams(body))
     } else {
-      chunks.push({ type, flags, body: new Uint8Array(chunkBody) })
+      chunks.push({ type, flags, body })
     }
-
     off += pad4(len)
   }
 

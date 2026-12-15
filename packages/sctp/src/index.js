@@ -1,4 +1,7 @@
 export * from './crc32c.js'
 export * from './chunks.js'
 export * from './dcep.js'
+export * from './reassembly.js'
+export * from './reconfig.js'
+export * from './outbound.js'
 export * from './association.js'

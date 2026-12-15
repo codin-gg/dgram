@@ -13,6 +13,8 @@ import {
   CHUNK_SHUTDOWN_ACK,
   DCEP_DATA_CHANNEL_ACK,
   DCEP_DATA_CHANNEL_OPEN,
+  DEFAULT_MAX_RECEIVE_CHUNKS,
+  DEFAULT_SCTP_TIMERS,
   PARAM_INCOMING_SSN_RESET_REQ,
   PPID_BINARY,
   PPID_BINARY_EMPTY,
@@ -20,12 +22,17 @@ import {
   PPID_STRING,
   PPID_STRING_EMPTY,
   SctpAssociation,
+  SctpReassembler,
   crc32c,
+  crc32cSctp,
   decodeDcepMessage,
+  decodeReconfigChunk,
   decodeSctpPacket,
   decodeUserPayload,
   encodeDataChannelAck,
   encodeDataChannelOpen,
+  encodeDataChunk,
+  encodeOutgoingSsnResetChunk,
   encodeSackChunk,
   encodeSctpPacket,
   encodeUserPayload,
@@ -35,43 +42,130 @@ import {
   wrapChunk
 } from '@dgram/sctp'
 
-test('@dgram/sctp Castagnoli CRC32c matches official 0xE3069283 check vector and serial TSN math', () => {
+function createFakeTimers (initialNow = 1000) {
+  let now = initialNow
+  let nextId = 1
+  const tasks = new Map()
+
+  return {
+    now: () => now,
+    setTimeout (fn, delayMs) {
+      const id = nextId++
+      tasks.set(id, { id, due: now + Math.max(0, delayMs), fn })
+      return { id, unref () {} }
+    },
+    clearTimeout (handle) {
+      if (handle && typeof handle.id === 'number') tasks.delete(handle.id)
+    },
+    advance (ms) {
+      const target = now + ms
+      while (true) {
+        let earliest = null
+        for (const task of tasks.values()) {
+          if (
+            task.due <= target &&
+            (!earliest || task.due < earliest.due || (task.due === earliest.due && task.id < earliest.id))
+          ) {
+            earliest = task
+          }
+        }
+        if (!earliest) break
+        tasks.delete(earliest.id)
+        now = earliest.due
+        earliest.fn()
+      }
+      now = target
+    },
+    pendingCount: () => tasks.size
+  }
+}
+
+test('@dgram/sctp Castagnoli CRC32c, zero-copy crc32cSctp, and serial TSN math', () => {
   assert.equal(crc32c(Buffer.from('123456789', 'ascii')), 0xe3069283)
   assert.equal(tsnLt(0xffffffff, 0), true)
   assert.equal(tsnLt(0, 0xffffffff), false)
   assert.equal(tsnLte(5, 5), true)
   assert.equal(tsnAdd(0xffffffff, 2), 1)
+  assert.equal(typeof DEFAULT_SCTP_TIMERS.now(), 'number')
+
+  // Verify crc32cSctp ignores bytes 8..11 without mutating or cloning input
+  const raw = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 0xde, 0xad, 0xbe, 0xef, 9, 10, 11, 12])
+  const zeroed = new Uint8Array(raw)
+  zeroed.fill(0, 8, 12)
+  assert.equal(crc32cSctp(raw), crc32c(zeroed))
+  assert.equal(raw[8], 0xde)
+  assert.equal(crc32cSctp(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 0xff, 0xff])), crc32c(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 0, 0])))
 })
 
-test('@dgram/sctp encodes and decodes packets, SACK gap/dup blocks, and rejects bad checksums', () => {
+test('@dgram/sctp encodes and decodes packets, SACK gap/dup blocks, RE-CONFIG chunks, and rejects bad checksums', () => {
   const sack = encodeSackChunk({
     cumulativeTsnAck: 100,
     gapAckBlocks: [[2, 4], [7, 9]],
     dupTsns: [99, 100]
   })
-  const hb = wrapChunk(CHUNK_HEARTBEAT, 0, Buffer.from('ping-cookie'))
-  const unknown = wrapChunk(250, 0, Buffer.from([1, 2, 3]))
+  const hb = wrapChunk(CHUNK_HEARTBEAT, 0, new Uint8Array(Buffer.from('ping-cookie')))
+  const unknown = wrapChunk(250, 0, new Uint8Array([1, 2, 3]))
+  const reconfig = encodeOutgoingSsnResetChunk({
+    reconfigRequestSeq: 10,
+    reconfigResponseSeq: 9,
+    sendNextTsn: 100,
+    streams: [0, 2]
+  })
+  assert.equal(decodeReconfigChunk(reconfig.subarray(4)).params[0].streams.length, 2)
+
   const pkt = encodeSctpPacket({
     srcPort: 5000,
     dstPort: 5000,
     verificationTag: 0x12345678,
-    chunks: [sack, hb, unknown]
+    chunks: [sack, hb, unknown, reconfig]
   })
 
   const decoded = decodeSctpPacket(pkt)
   assert.ok(decoded)
   assert.equal(decoded.verificationTag, 0x12345678)
-  assert.equal(decoded.chunks.length, 3)
+  assert.equal(decoded.chunks.length, 4)
   assert.equal(decoded.chunks[0].type, CHUNK_SACK)
   assert.deepEqual(decoded.chunks[0].gapAckBlocks, [[2, 4], [7, 9]])
   assert.deepEqual(decoded.chunks[0].dupTsns, [99, 100])
   assert.equal(decoded.chunks[1].type, CHUNK_HEARTBEAT)
 
-  // Tamper checksum -> must return null
   const tampered = new Uint8Array(pkt)
   tampered[8] ^= 0xff
   assert.equal(decodeSctpPacket(tampered), null)
   assert.equal(decodeSctpPacket(new Uint8Array(8)), null)
+})
+
+test('@dgram/sctp O(1) SctpReassembler enforces maxReceiveChunks DoS cap without deadlocking cumulative TSN', () => {
+  assert.equal(DEFAULT_MAX_RECEIVE_CHUNKS, 1024)
+  const reassembler = new SctpReassembler({ maxReceiveChunks: 4 })
+  reassembler.initPeerTsn(100)
+
+  // Flood 12 out-of-order gap chunks (TSNs 102..113) while TSN 100 & 101 are missing
+  for (let tsn = 102; tsn < 114; tsn++) {
+    const raw = encodeDataChunk({
+      tsn,
+      streamId: 0,
+      streamSeq: tsn - 100,
+      ppid: PPID_BINARY,
+      userData: new Uint8Array([tsn & 0xff]),
+      flags: 0x03
+    })
+    const pkt = decodeSctpPacket(encodeSctpPacket({ verificationTag: 1, chunks: [raw] }))
+    reassembler.pushDataChunk(pkt.chunks[0])
+  }
+  assert.equal(reassembler.receivedChunks.size, 4)
+
+  // Now deliver TSN 100 (expectedNext = cumAck + 1): must evict a gap entry instead of deadlocking!
+  const chunk100 = decodeSctpPacket(encodeSctpPacket({
+    verificationTag: 1,
+    chunks: [encodeDataChunk({ tsn: 100, streamId: 0, streamSeq: 0, ppid: PPID_BINARY, userData: new Uint8Array([0xaa]), flags: 0x03 })]
+  })).chunks[0]
+  reassembler.pushDataChunk(chunk100)
+  assert.ok(reassembler.receivedChunks.size <= 4)
+  assert.equal(reassembler.cumulativeTsnAck, 100)
+  const ready = reassembler.drainReadyMessages()
+  assert.equal(ready.length, 1)
+  assert.deepEqual(ready[0].payload, new Uint8Array([0xaa]))
 })
 
 test('@dgram/sctp RFC 8832 DCEP and WebRTC PPID (50, 51, 53, 56, 57) payload mappings', () => {
@@ -107,7 +201,6 @@ test('@dgram/sctp RFC 8832 DCEP and WebRTC PPID (50, 51, 53, 56, 57) payload map
   assert.equal(decodeDcepMessage(new Uint8Array([0x03, 0, 0])), null)
   assert.equal(decodeDcepMessage(new Uint8Array([0xff])), null)
 
-  // PPID 51 & 56 (strings)
   const sNonEmpty = encodeUserPayload('hello 🚀')
   assert.equal(sNonEmpty.ppid, PPID_STRING)
   assert.equal(decodeUserPayload(sNonEmpty.ppid, sNonEmpty.payload), 'hello 🚀')
@@ -118,7 +211,6 @@ test('@dgram/sctp RFC 8832 DCEP and WebRTC PPID (50, 51, 53, 56, 57) payload map
   assert.equal(sEmpty.byteLength, 0)
   assert.equal(decodeUserPayload(sEmpty.ppid, sEmpty.payload), '')
 
-  // PPID 53 & 57 (binary: Uint8Array, ArrayBuffer, DataView, empty)
   const bEmpty = encodeUserPayload(new Uint8Array(0))
   assert.equal(bEmpty.ppid, PPID_BINARY_EMPTY)
   assert.deepEqual(bEmpty.payload, new Uint8Array([0]))
@@ -135,16 +227,24 @@ test('@dgram/sctp RFC 8832 DCEP and WebRTC PPID (50, 51, 53, 56, 57) payload map
   assert.throws(() => encodeUserPayload(12345), /Unsupported/)
 })
 
-test('@dgram/sctp 4-way handshake, even/odd stream parity, 64 KiB transfer over lossy/reordered link, and RE-CONFIG stream reset', async () => {
+test('@dgram/sctp 4-way handshake, even/odd stream parity, progressive 64 KiB drain over lossy/reordered link, and RE-CONFIG', () => {
   assert.throws(() => new SctpAssociation({}))
 
-  const link = {}
+  // Exercise DEFAULT_SCTP_TIMERS synchronously (0ms sleep)
+  const defaultTimerAssoc = new SctpAssociation({ sendPacket: () => {} })
+  defaultTimerAssoc.start()
+  defaultTimerAssoc.close()
+
+  const clock = createFakeTimers()
+  const wireQueue = []
   let clientDropIdx = 0
   const pendingReorder = []
 
+  let serverAssoc = null
   const clientAssoc = new SctpAssociation({
     isDtlsClient: true,
-    rtoMs: 25,
+    rtoMs: 200,
+    timers: clock,
     sendPacket: (pkt) => {
       clientDropIdx++
       // Drop packet #5 (triggers 3-SACK Fast Retransmit during 64 KiB burst!)
@@ -154,27 +254,29 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, 64 KiB transfer over 
         pendingReorder.push(pkt)
         if (pendingReorder.length === 2) {
           const [p1, p2] = pendingReorder.splice(0)
-          setImmediate(() => {
-            link.server.handlePacket(p2)
-            link.server.handlePacket(p1)
-          })
+          wireQueue.push({ target: serverAssoc, pkt: p2 })
+          wireQueue.push({ target: serverAssoc, pkt: p1 })
         }
         return
       }
-      setImmediate(() => link.server.handlePacket(pkt))
+      wireQueue.push({ target: serverAssoc, pkt })
     }
   })
 
-  const serverAssoc = new SctpAssociation({
+  serverAssoc = new SctpAssociation({
     isDtlsClient: false,
-    rtoMs: 25,
-    sendPacket: (pkt) => {
-      setImmediate(() => clientAssoc.handlePacket(pkt))
-    }
+    rtoMs: 200,
+    timers: clock,
+    sendPacket: (pkt) => wireQueue.push({ target: clientAssoc, pkt })
   })
-  link.server = serverAssoc
 
-  // Even vs Odd stream ID allocation + reserved negotiated stream skipping
+  const pumpWire = () => {
+    while (wireQueue.length > 0) {
+      const { target, pkt } = wireQueue.shift()
+      target.handlePacket(pkt)
+    }
+  }
+
   clientAssoc.reserveStreamId(0)
   assert.equal(clientAssoc.allocateStreamId(), 2)
   assert.equal(clientAssoc.allocateStreamId(), 4)
@@ -182,50 +284,30 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, 64 KiB transfer over 
   assert.equal(serverAssoc.allocateStreamId(), 3)
   assert.equal(serverAssoc.allocateStreamId(), 5)
 
-  const connected = new Promise((resolve) => {
-    let count = 0
-    const onConn = () => {
-      count++
-      if (count === 2) resolve()
-    }
-    clientAssoc.on('connect', onConn)
-    serverAssoc.on('connect', onConn)
-  })
-
   clientAssoc.start()
-  await connected
-
+  pumpWire()
   assert.equal(clientAssoc.state, 'established')
   assert.equal(serverAssoc.state, 'established')
 
   // Verify HEARTBEAT -> HEARTBEAT-ACK roundtrip
-  let sawHbAck = false
-  const origSend = serverAssoc.sendPacket
-  serverAssoc.sendPacket = (pkt) => {
-    const dec = decodeSctpPacket(pkt)
-    if (dec?.chunks.some((c) => c.type === CHUNK_HEARTBEAT_ACK)) sawHbAck = true
-    origSend(pkt)
-  }
   serverAssoc.handlePacket(encodeSctpPacket({
     verificationTag: serverAssoc.localTag,
-    chunks: [wrapChunk(CHUNK_HEARTBEAT, 0, Buffer.from('hb-probe'))]
+    chunks: [wrapChunk(CHUNK_HEARTBEAT, 0, new Uint8Array(Buffer.from('hb-probe')))]
   }))
-  assert.equal(sawHbAck, true)
+  assert.equal(
+    decodeSctpPacket(wireQueue[wireQueue.length - 1].pkt).chunks.some((c) => c.type === CHUNK_HEARTBEAT_ACK),
+    true
+  )
+  pumpWire()
 
   // Exchange DCEP + empty string + empty binary + unordered message + 64 KiB binary
   const big64k = crypto.randomBytes(65536)
   const serverReceived = []
-  let resolveAllMessages
-  const allMessagesPromise = new Promise((resolve) => { resolveAllMessages = resolve })
+  serverAssoc.on('message', (msg) => serverReceived.push(msg))
 
-  serverAssoc.on('message', (msg) => {
-    serverReceived.push(msg)
-    if (serverReceived.length === 5) resolveAllMessages()
-  })
-
-  let sawBufferedDrain = false
+  const drainHistory = []
   clientAssoc.on('bufferedamountchange', ({ streamId, bufferedAmount }) => {
-    if (streamId === 2 && bufferedAmount === 0) sawBufferedDrain = true
+    if (streamId === 2) drainHistory.push(bufferedAmount)
   })
 
   const dcepOpen = encodeDataChannelOpen({ label: 'primary' })
@@ -243,8 +325,9 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, 64 KiB transfer over 
   const unordEnc = encodeUserPayload('fast-unordered')
   clientAssoc.sendMessage(4, unordEnc.ppid, unordEnc.payload, { ordered: false })
 
-  await allMessagesPromise
+  pumpWire()
 
+  assert.equal(serverReceived.length, 5)
   const orderedMsgs = serverReceived.filter((m) => m.streamId === 2)
   assert.equal(orderedMsgs.length, 4)
   assert.equal(orderedMsgs[0].ppid, PPID_DCEP)
@@ -257,91 +340,111 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, 64 KiB transfer over 
   assert.equal(unorderedMsg.unordered, true)
   assert.equal(decodeUserPayload(unorderedMsg.ppid, unorderedMsg.payload), 'fast-unordered')
 
-  // Wait for final SACK to drain client bufferedAmount to 0
-  await new Promise((resolve) => setTimeout(resolve, 25))
+  // Verify progressive per-chunk bufferedAmount draining down to 0
   assert.equal(clientAssoc.getBufferedAmount(2), 0)
-  assert.equal(sawBufferedDrain, true)
+  assert.ok(drainHistory.some((amt) => amt > 0 && amt < 65536))
+  assert.equal(drainHistory[drainHistory.length - 1], 0)
 
   // Test RFC 6525 Stream Reset (bi-directional channel close)
-  const bothReset = new Promise((resolve) => {
-    let resets = 0
-    const onReset = (sid) => {
-      assert.equal(sid, 2)
-      resets++
-      if (resets === 2) resolve()
-    }
-    serverAssoc.on('streamreset', onReset)
-    clientAssoc.on('streamreset', onReset)
-  })
+  const resetEvents = []
+  serverAssoc.on('streamreset', (sid) => resetEvents.push(`S:${sid}`))
+  clientAssoc.on('streamreset', (sid) => resetEvents.push(`C:${sid}`))
   clientAssoc.resetStream(2)
-  await bothReset
+  pumpWire()
+  assert.deepEqual(resetEvents, ['S:2', 'C:2'])
 
   // Clean SHUTDOWN -> SHUTDOWN-ACK -> SHUTDOWN-COMPLETE teardown
-  const bothClosed = new Promise((resolve) => {
-    let closed = 0
-    const onClose = () => {
-      closed++
-      if (closed === 2) resolve()
-    }
-    clientAssoc.on('close', onClose)
-    serverAssoc.on('close', onClose)
-  })
+  let closedCount = 0
+  clientAssoc.on('close', () => { closedCount++ })
+  serverAssoc.on('close', () => { closedCount++ })
   clientAssoc.close()
-  await bothClosed
+  pumpWire()
+  assert.equal(closedCount, 2)
   assert.equal(clientAssoc.state, 'closed')
   assert.equal(serverAssoc.state, 'closed')
+  assert.equal(clock.pendingCount(), 0)
   assert.throws(() => clientAssoc.sendMessage(2, PPID_STRING, new Uint8Array([65])))
 })
 
-test('@dgram/sctp RTO timer recovery, deferred stream reset, incoming SSN reset, ABORT, and handshake timeout', async () => {
-  // Handshake timeout when blackholed
+test('@dgram/sctp deterministic fake-timer RTO recovery, deferred stream reset, incoming SSN reset, ABORT, and timeouts', () => {
+  const hsClock = createFakeTimers()
   const blackhole = new SctpAssociation({
-    rtoMs: 10,
+    rtoMs: 200,
     maxRetransmits: 1,
+    timers: hsClock,
     sendPacket: () => {}
   })
-  const hsErr = await new Promise((resolve) => {
-    blackhole.on('error', resolve)
-    blackhole.start()
-  })
+  let hsErr = null
+  blackhole.on('error', (err) => { hsErr = err })
+  blackhole.start()
+  hsClock.advance(200) // retry 1
+  assert.equal(hsErr, null)
+  hsClock.advance(400) // exceeds maxRetransmits=1 -> fails!
+  assert.ok(hsErr)
   assert.match(hsErr.message, /handshake timed out/)
 
-  // RTO data retransmit when single packet is dropped (no higher TSN to trigger fast-rtx)
+  // RTO data retransmit + deferred incoming stream reset with fake clock (0ms wall sleep!)
+  const clock = createFakeTimers()
+  const queue = []
+  const pump = () => {
+    while (queue.length > 0) {
+      const { target, pkt } = queue.shift()
+      target.handlePacket(pkt)
+    }
+  }
+
   let dropFirstData = true
+  let droppedDataPkt = null
   const peers = {}
   peers.a = new SctpAssociation({
     isDtlsClient: true,
-    rtoMs: 15,
+    rtoMs: 200,
+    maxRetransmits: 1,
+    timers: clock,
     sendPacket: (pkt) => {
       const dec = decodeSctpPacket(pkt)
       if (dropFirstData && dec.chunks.some((c) => c.type === 0)) {
         dropFirstData = false
+        droppedDataPkt = pkt
         return
       }
-      setImmediate(() => peers.b.handlePacket(pkt))
+      queue.push({ target: peers.b, pkt })
     }
   })
   peers.b = new SctpAssociation({
     isDtlsClient: false,
-    rtoMs: 15,
-    sendPacket: (pkt) => setImmediate(() => peers.a.handlePacket(pkt))
+    rtoMs: 200,
+    timers: clock,
+    sendPacket: (pkt) => queue.push({ target: peers.a, pkt })
   })
 
-  await new Promise((resolve) => {
-    peers.a.on('connect', resolve)
-    peers.a.start()
-  })
-
+  peers.a.start()
+  pump()
+  assert.equal(peers.a.state, 'established')
   assert.throws(() => peers.a.sendMessage(0, PPID_STRING, new Uint8Array(0)))
 
-  const gotRtoMsg = new Promise((resolve) => {
-    peers.b.on('message', (m) => resolve(decodeUserPayload(m.ppid, m.payload)))
-  })
+  const receivedByB = []
+  const resetsOnB = []
+  peers.b.on('message', (m) => receivedByB.push(decodeUserPayload(m.ppid, m.payload)))
+  peers.b.on('streamreset', (sid) => resetsOnB.push(sid))
+
   const enc = encodeUserPayload('recovered-by-rto')
   peers.a.sendMessage(0, enc.ppid, enc.payload)
-  assert.equal(await gotRtoMsg, 'recovered-by-rto')
+  assert.ok(droppedDataPkt)
+  assert.equal(receivedByB.length, 0)
 
-  // Exercise Incoming SSN Reset Request (0x000e) + ABORT
+  // Deliver Outgoing SSN Reset Request BEFORE the dropped DATA chunk arrives -> deferred reset path!
+  peers.a.resetStream(0)
+  pump()
+  assert.deepEqual(resetsOnB, [])
+
+  // Advance fake RTO timer by 200ms -> retransmits dropped DATA -> delivers message AND deferred reset!
+  clock.advance(200)
+  pump()
+  assert.deepEqual(receivedByB, ['recovered-by-rto'])
+  assert.deepEqual(resetsOnB, [0])
+
+  // Exercise Incoming SSN Reset Request (0x000e) + ABORT + data RTO timeout exhaustion
   const incParam = Buffer.alloc(12)
   incParam.writeUInt16BE(PARAM_INCOMING_SSN_RESET_REQ, 0)
   incParam.writeUInt16BE(10, 2)
@@ -349,7 +452,7 @@ test('@dgram/sctp RTO timer recovery, deferred stream reset, incoming SSN reset,
   incParam.writeUInt16BE(1, 8)
   peers.b.handlePacket(encodeSctpPacket({
     verificationTag: peers.b.localTag,
-    chunks: [wrapChunk(CHUNK_RECONFIG, 0, incParam)]
+    chunks: [wrapChunk(CHUNK_RECONFIG, 0, new Uint8Array(incParam))]
   }))
 
   let bClosed = false
@@ -360,9 +463,23 @@ test('@dgram/sctp RTO timer recovery, deferred stream reset, incoming SSN reset,
   }))
   assert.equal(bClosed, true)
 
-  peers.a.handlePacket(encodeSctpPacket({
-    verificationTag: peers.a.localTag,
+  // Blackhole peers.a outbound DATA to verify data RTO timeout exhaustion
+  peers.a.sendPacket = () => {}
+  let rtxErr = null
+  peers.a.on('error', (err) => { rtxErr = err })
+  peers.a.sendMessage(2, PPID_BINARY, new Uint8Array([1, 2, 3]))
+  clock.advance(200)
+  assert.equal(rtxErr, null)
+  clock.advance(400)
+  assert.ok(rtxErr)
+  assert.match(rtxErr.message, /data retransmission timed out/)
+  assert.equal(peers.a.state, 'closed')
+
+  // Also cover SHUTDOWN-ACK handling on a second fresh association
+  const sPeer = new SctpAssociation({ sendPacket: () => {} })
+  sPeer.handlePacket(encodeSctpPacket({
+    verificationTag: sPeer.localTag,
     chunks: [wrapChunk(CHUNK_SHUTDOWN_ACK, 0, new Uint8Array(0))]
   }))
-  assert.equal(peers.a.state, 'closed')
+  assert.equal(sPeer.state, 'closed')
 })
