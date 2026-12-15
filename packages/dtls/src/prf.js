@@ -1,26 +1,39 @@
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
+
+const textEncoder = new TextEncoder()
+
+function concatBytes (parts) {
+  let total = 0
+  for (const p of parts) total += p.byteLength
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
+}
 
 export function pSha256 (secret, seed, outputLength) {
-  const out = Buffer.alloc(outputLength)
+  const out = new Uint8Array(outputLength)
   let a = seed
   let offset = 0
 
   while (offset < outputLength) {
     a = crypto.createHmac('sha256', secret).update(a).digest()
     const chunk = crypto.createHmac('sha256', secret).update(a).update(seed).digest()
-    const toCopy = Math.min(chunk.length, outputLength - offset)
-    chunk.copy(out, offset, 0, toCopy)
+    const toCopy = Math.min(chunk.byteLength, outputLength - offset)
+    out.set(chunk.subarray(0, toCopy), offset)
     offset += toCopy
   }
 
-  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
+  return out
 }
 
 export function tls12Prf (secret, label, seed, outputLength) {
-  const labelBytes = Buffer.from(label, 'ascii')
-  const fullSeed = Buffer.concat([labelBytes, Buffer.from(seed)])
-  return pSha256(secret, fullSeed, outputLength)
+  const labelBytes = textEncoder.encode(label)
+  const seedBytes = seed instanceof Uint8Array ? seed : new Uint8Array(seed)
+  return pSha256(secret, concatBytes([labelBytes, seedBytes]), outputLength)
 }
 
 export function deriveMasterSecret (preMasterSecret, options) {
@@ -32,19 +45,17 @@ export function deriveMasterSecret (preMasterSecret, options) {
   } = options
 
   if (extendedMasterSecret) {
-    if (!transcriptHash || transcriptHash.length !== 32) {
+    if (!transcriptHash || transcriptHash.byteLength !== 32) {
       throw new TypeError('Extended Master Secret requires a 32-byte SHA-256 transcriptHash')
     }
     return tls12Prf(preMasterSecret, 'extended master secret', transcriptHash, 48)
   }
 
-  const seed = Buffer.concat([Buffer.from(clientRandom), Buffer.from(serverRandom)])
-  return tls12Prf(preMasterSecret, 'master secret', seed, 48)
+  return tls12Prf(preMasterSecret, 'master secret', concatBytes([clientRandom, serverRandom]), 48)
 }
 
 export function deriveKeyBlock (masterSecret, serverRandom, clientRandom) {
-  const seed = Buffer.concat([Buffer.from(serverRandom), Buffer.from(clientRandom)])
-  const block = tls12Prf(masterSecret, 'key expansion', seed, 40)
+  const block = tls12Prf(masterSecret, 'key expansion', concatBytes([serverRandom, clientRandom]), 40)
   return {
     clientWriteKey: block.slice(0, 16),
     serverWriteKey: block.slice(16, 32),
@@ -62,17 +73,17 @@ export const SRTP_AES128_CM_HMAC_SHA1_80 = 0x0001
 export const SRTP_AEAD_AES_128_GCM = 0x0007
 
 export function exportKeyingMaterial (masterSecret, clientRandom, serverRandom, label, outputLength, context = null) {
-  if (!masterSecret || !clientRandom || !serverRandom || clientRandom.length !== 32 || serverRandom.length !== 32) {
+  if (!masterSecret || !clientRandom || !serverRandom || clientRandom.byteLength !== 32 || serverRandom.byteLength !== 32) {
     throw new TypeError('exportKeyingMaterial requires masterSecret and 32-byte clientRandom/serverRandom')
   }
   let seed
   if (context === null || context === undefined) {
-    seed = Buffer.concat([Buffer.from(clientRandom), Buffer.from(serverRandom)])
+    seed = concatBytes([clientRandom, serverRandom])
   } else {
-    const ctx = Buffer.from(context)
-    const len = Buffer.alloc(2)
-    len.writeUInt16BE(ctx.length, 0)
-    seed = Buffer.concat([Buffer.from(clientRandom), Buffer.from(serverRandom), len, ctx])
+    const ctx = context instanceof Uint8Array ? context : new Uint8Array(context)
+    const len = new Uint8Array(2)
+    new DataView(len.buffer).setUint16(0, ctx.byteLength, false)
+    seed = concatBytes([clientRandom, serverRandom, len, ctx])
   }
   return tls12Prf(masterSecret, label, seed, outputLength)
 }

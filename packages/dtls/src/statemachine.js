@@ -62,16 +62,17 @@ export function sendClientHello (session, cookie) {
   session.flight.transmit(specs, true)
 }
 
-export function handleServerHandshake (session, msg) {
+export function handleServerHandshake (ctx, msg) {
+  const { session } = ctx
   if (msg.msgType === HS_CLIENT_HELLO) {
     const ch = decodeClientHello(msg.body)
     if (!ch || !ch.cipherSuites.includes(CIPHER_ECDHE_ECDSA_AES_128_GCM_SHA256)) {
-      return session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unsupported ClientHello cipher suites')
+      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unsupported ClientHello cipher suites')
     }
 
-    const expectedCookie = session._computeCookie(ch.clientRandom)
+    const expectedCookie = ctx.computeCookie(ch.clientRandom)
     const cookieValid = (
-      ch.cookie.length === expectedCookie.length &&
+      ch.cookie.byteLength === expectedCookie.byteLength &&
       crypto.timingSafeEqual(ch.cookie, expectedCookie)
     )
 
@@ -102,7 +103,7 @@ export function handleServerHandshake (session, msg) {
     }))
     appendHandshakeSpecs(session, specs, 0, HS_CERTIFICATE, encodeCertificate(session.certificate.certDer))
     appendHandshakeSpecs(session, specs, 0, HS_SERVER_KEY_EXCHANGE, encodeServerKeyExchange({
-      ecdhPublicKey: session.ecdh.getPublicKey(),
+      ecdhPublicKey: new Uint8Array(session.ecdh.getPublicKey()),
       clientRandom: session.clientRandom,
       serverRandom: session.serverRandom,
       signingKey: session.certificate.privateKey
@@ -115,27 +116,27 @@ export function handleServerHandshake (session, msg) {
   }
 
   if (msg.msgType === HS_CERTIFICATE) {
-    if (!session._acceptPeerCertificate(msg.body)) return
+    if (!ctx.acceptPeerCertificate(msg.body)) return
     session.transcriptChunks.push(msg.unfragmentedBytes)
     return
   }
 
   if (msg.msgType === HS_CLIENT_KEY_EXCHANGE) {
     if (!session.remotePublicKey) {
-      return session._abortWithAlert(ALERT_BAD_CERTIFICATE, 'Missing client Certificate before ClientKeyExchange')
+      return ctx.abortWithAlert(ALERT_BAD_CERTIFICATE, 'Missing client Certificate before ClientKeyExchange')
     }
     const cke = decodeClientKeyExchange(msg.body)
     if (!cke) {
-      return session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Malformed ClientKeyExchange')
+      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Malformed ClientKeyExchange')
     }
     session.transcriptChunks.push(msg.unfragmentedBytes)
-    if (!session._deriveSessionKeys(cke.clientEcdhPublicKey)) return
+    ctx.deriveSessionKeys(cke.clientEcdhPublicKey)
     return
   }
 
   if (msg.msgType === HS_CERTIFICATE_VERIFY) {
-    if (!session.remotePublicKey || !verifyCertificateVerify(msg.body, session._transcriptBytes(), session.remotePublicKey)) {
-      return session._abortWithAlert(ALERT_DECRYPT_ERROR, 'Client CertificateVerify signature verification failed')
+    if (!session.remotePublicKey || !verifyCertificateVerify(msg.body, ctx.transcriptBytes(), session.remotePublicKey)) {
+      return ctx.abortWithAlert(ALERT_DECRYPT_ERROR, 'Client CertificateVerify signature verification failed')
     }
     session.transcriptChunks.push(msg.unfragmentedBytes)
     return
@@ -143,17 +144,17 @@ export function handleServerHandshake (session, msg) {
 
   if (msg.msgType === HS_FINISHED && msg.epoch === 1) {
     if (!session.masterSecret) {
-      return session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unexpected Finished')
+      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unexpected Finished')
     }
-    const expected = computeVerifyData(session.masterSecret, 'client', session._transcriptHash())
+    const expected = computeVerifyData(session.masterSecret, 'client', ctx.transcriptHash())
     if (msg.body.byteLength !== 12 || !crypto.timingSafeEqual(msg.body, expected)) {
-      return session._abortWithAlert(ALERT_DECRYPT_ERROR, 'Client Finished verify_data mismatch')
+      return ctx.abortWithAlert(ALERT_DECRYPT_ERROR, 'Client Finished verify_data mismatch')
     }
     session.transcriptChunks.push(msg.unfragmentedBytes)
     session.flight.clearRetransmit()
 
     const specs = [{ epoch: 0, contentType: CONTENT_CHANGE_CIPHER_SPEC, payload: new Uint8Array([1]) }]
-    const serverVerifyData = computeVerifyData(session.masterSecret, 'server', session._transcriptHash())
+    const serverVerifyData = computeVerifyData(session.masterSecret, 'server', ctx.transcriptHash())
     appendHandshakeSpecs(session, specs, 1, HS_FINISHED, serverVerifyData)
     session.flight.transmit(specs, false)
 
@@ -162,7 +163,8 @@ export function handleServerHandshake (session, msg) {
   }
 }
 
-export function handleClientHandshake (session, msg) {
+export function handleClientHandshake (ctx, msg) {
+  const { session } = ctx
   if (msg.msgType === HS_HELLO_VERIFY_REQUEST) {
     const hvr = decodeHelloVerifyRequest(msg.body)
     if (!hvr) return
@@ -174,7 +176,7 @@ export function handleClientHandshake (session, msg) {
   if (msg.msgType === HS_SERVER_HELLO) {
     const sh = decodeServerHello(msg.body)
     if (!sh || sh.cipherSuite !== CIPHER_ECDHE_ECDSA_AES_128_GCM_SHA256) {
-      return session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unsupported ServerHello cipher suite')
+      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unsupported ServerHello cipher suite')
     }
     session.serverRandom = sh.serverRandom
     session.extendedMasterSecret = sh.hasExtendedMasterSecret
@@ -184,14 +186,14 @@ export function handleClientHandshake (session, msg) {
   }
 
   if (msg.msgType === HS_CERTIFICATE) {
-    if (!session._acceptPeerCertificate(msg.body)) return
+    if (!ctx.acceptPeerCertificate(msg.body)) return
     session.transcriptChunks.push(msg.unfragmentedBytes)
     return
   }
 
   if (msg.msgType === HS_SERVER_KEY_EXCHANGE) {
     if (!session.remotePublicKey) {
-      return session._abortWithAlert(ALERT_BAD_CERTIFICATE, 'Missing server Certificate')
+      return ctx.abortWithAlert(ALERT_BAD_CERTIFICATE, 'Missing server Certificate')
     }
     const ske = decodeAndVerifyServerKeyExchange({
       body: msg.body,
@@ -200,7 +202,7 @@ export function handleClientHandshake (session, msg) {
       remotePublicKey: session.remotePublicKey
     })
     if (!ske) {
-      return session._abortWithAlert(ALERT_DECRYPT_ERROR, 'ServerKeyExchange signature verification failed')
+      return ctx.abortWithAlert(ALERT_DECRYPT_ERROR, 'ServerKeyExchange signature verification failed')
     }
     session.serverEcdhPublicKey = ske.serverEcdhPublicKey
     session.transcriptChunks.push(msg.unfragmentedBytes)
@@ -215,7 +217,7 @@ export function handleClientHandshake (session, msg) {
 
   if (msg.msgType === HS_SERVER_HELLO_DONE) {
     if (!session.serverEcdhPublicKey) {
-      return session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Missing ServerKeyExchange before ServerHelloDone')
+      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Missing ServerKeyExchange before ServerHelloDone')
     }
     session.transcriptChunks.push(msg.unfragmentedBytes)
     session.flight.clearRetransmit()
@@ -224,16 +226,16 @@ export function handleClientHandshake (session, msg) {
     if (session.certificateRequested) {
       appendHandshakeSpecs(session, specs, 0, HS_CERTIFICATE, encodeCertificate(session.certificate.certDer))
     }
-    appendHandshakeSpecs(session, specs, 0, HS_CLIENT_KEY_EXCHANGE, encodeClientKeyExchange(session.ecdh.getPublicKey()))
-    if (!session._deriveSessionKeys(session.serverEcdhPublicKey)) return
+    appendHandshakeSpecs(session, specs, 0, HS_CLIENT_KEY_EXCHANGE, encodeClientKeyExchange(new Uint8Array(session.ecdh.getPublicKey())))
+    if (!ctx.deriveSessionKeys(session.serverEcdhPublicKey)) return
 
     if (session.certificateRequested) {
-      const cvBody = encodeCertificateVerify(session._transcriptBytes(), session.certificate.privateKey)
+      const cvBody = encodeCertificateVerify(ctx.transcriptBytes(), session.certificate.privateKey)
       appendHandshakeSpecs(session, specs, 0, HS_CERTIFICATE_VERIFY, cvBody)
     }
 
     specs.push({ epoch: 0, contentType: CONTENT_CHANGE_CIPHER_SPEC, payload: new Uint8Array([1]) })
-    const clientVerifyData = computeVerifyData(session.masterSecret, 'client', session._transcriptHash())
+    const clientVerifyData = computeVerifyData(session.masterSecret, 'client', ctx.transcriptHash())
     appendHandshakeSpecs(session, specs, 1, HS_FINISHED, clientVerifyData)
     session.flight.transmit(specs, true)
     return
@@ -241,11 +243,11 @@ export function handleClientHandshake (session, msg) {
 
   if (msg.msgType === HS_FINISHED && msg.epoch === 1) {
     if (!session.masterSecret) {
-      return session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unexpected server Finished')
+      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unexpected server Finished')
     }
-    const expected = computeVerifyData(session.masterSecret, 'server', session._transcriptHash())
+    const expected = computeVerifyData(session.masterSecret, 'server', ctx.transcriptHash())
     if (msg.body.byteLength !== 12 || !crypto.timingSafeEqual(msg.body, expected)) {
-      return session._abortWithAlert(ALERT_DECRYPT_ERROR, 'Server Finished verify_data mismatch')
+      return ctx.abortWithAlert(ALERT_DECRYPT_ERROR, 'Server Finished verify_data mismatch')
     }
     session.transcriptChunks.push(msg.unfragmentedBytes)
     session.flight.clearRetransmit()
@@ -254,18 +256,19 @@ export function handleClientHandshake (session, msg) {
   }
 }
 
-export function deriveEcdheSessionKeys (session, peerEcdhPublicKey) {
+export function deriveEcdheSessionKeys (ctx, peerEcdhPublicKey) {
+  const { session } = ctx
   let preMaster
   try {
-    preMaster = session.ecdh.computeSecret(peerEcdhPublicKey)
+    preMaster = new Uint8Array(session.ecdh.computeSecret(peerEcdhPublicKey))
   } catch {
-    session._abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Invalid ECDH public point')
+    ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Invalid ECDH public point')
     return false
   }
   session.masterSecret = deriveMasterSecret(preMaster, {
     clientRandom: session.clientRandom,
     serverRandom: session.serverRandom,
-    transcriptHash: session._transcriptHash(),
+    transcriptHash: ctx.transcriptHash(),
     extendedMasterSecret: session.extendedMasterSecret
   })
   session.keys = deriveKeyBlock(session.masterSecret, session.serverRandom, session.clientRandom)

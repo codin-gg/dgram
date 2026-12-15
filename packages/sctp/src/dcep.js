@@ -1,5 +1,3 @@
-import { Buffer } from 'node:buffer'
-
 export const PPID_DCEP = 50
 export const PPID_STRING = 51
 export const PPID_BINARY = 53
@@ -46,18 +44,19 @@ export function encodeDataChannelOpen (options = {}) {
 
   const labelBytes = textEncoder.encode(label)
   const protoBytes = textEncoder.encode(protocol)
-  const out = Buffer.alloc(12 + labelBytes.length + protoBytes.length)
+  const out = new Uint8Array(12 + labelBytes.byteLength + protoBytes.byteLength)
+  const dv = new DataView(out.buffer)
 
   out[0] = DCEP_DATA_CHANNEL_OPEN
   out[1] = channelType
-  out.writeUInt16BE(priority & 0xffff, 2)
-  out.writeUInt32BE(reliabilityParameter, 4)
-  out.writeUInt16BE(labelBytes.length, 8)
-  out.writeUInt16BE(protoBytes.length, 10)
+  dv.setUint16(2, priority & 0xffff, false)
+  dv.setUint32(4, reliabilityParameter, false)
+  dv.setUint16(8, labelBytes.byteLength, false)
+  dv.setUint16(10, protoBytes.byteLength, false)
   out.set(labelBytes, 12)
-  out.set(protoBytes, 12 + labelBytes.length)
+  out.set(protoBytes, 12 + labelBytes.byteLength)
 
-  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
+  return out
 }
 
 export function encodeDataChannelAck () {
@@ -65,7 +64,7 @@ export function encodeDataChannelAck () {
 }
 
 export function decodeDcepMessage (bytes) {
-  if (!bytes || bytes.length < 1) return null
+  if (!bytes || bytes.byteLength < 1) return null
   const msgType = bytes[0]
 
   if (msgType === DCEP_DATA_CHANNEL_ACK) {
@@ -73,14 +72,14 @@ export function decodeDcepMessage (bytes) {
   }
 
   if (msgType === DCEP_DATA_CHANNEL_OPEN) {
-    if (bytes.length < 12) return null
-    const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    if (bytes.byteLength < 12) return null
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const channelType = bytes[1]
-    const priority = view.readUInt16BE(2)
-    const reliabilityParameter = view.readUInt32BE(4)
-    const labelLen = view.readUInt16BE(8)
-    const protoLen = view.readUInt16BE(10)
-    if (12 + labelLen + protoLen > bytes.length) return null
+    const priority = dv.getUint16(2, false)
+    const reliabilityParameter = dv.getUint32(4, false)
+    const labelLen = dv.getUint16(8, false)
+    const protoLen = dv.getUint16(10, false)
+    if (12 + labelLen + protoLen > bytes.byteLength) return null
 
     const ordered = (channelType & 0x80) === 0
     const mode = channelType & 0x7f

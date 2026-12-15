@@ -412,10 +412,8 @@ export default function * codecsFuzzSuite () {
           assert.ok(cmOut === null || cmOut instanceof Uint8Array)
 
           // Unauthenticated fuzzed packets MUST NEVER allocate unbounded SSRC tracking state
-          assert.ok(rxGcm._rxRtpState.size <= MAX_TRACKED_SSRCS)
-          assert.ok(rxGcm._rxRtcpState.size <= MAX_TRACKED_SSRCS)
-          assert.ok(rxCm._rxRtpState.size <= MAX_TRACKED_SSRCS)
-          assert.ok(rxCm._rxRtcpState.size <= MAX_TRACKED_SSRCS)
+          assert.ok(rxGcm.trackedSsrcCount <= MAX_TRACKED_SSRCS)
+          assert.ok(rxCm.trackedSsrcCount <= MAX_TRACKED_SSRCS)
         }
       }
     )

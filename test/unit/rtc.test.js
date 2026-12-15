@@ -242,9 +242,9 @@ test('@dgram/rtc reverse setup (passive offer -> active answer) and validation e
   let errFired = false
   dcUnconnected.onerror = () => { errFired = true }
   assert.equal(typeof dcUnconnected.onerror, 'function')
-  dcUnconnected._emitError(new Error('synthetic'))
+  dcUnconnected.dispatchEvent(Object.assign(new Event('error'), { error: new Error('synthetic') }))
   assert.equal(errFired, true)
-  dcUnconnected.close()
+  dcUnconnected[Symbol.dispose]()
   assert.equal(dcUnconnected.readyState, 'closed')
 
   await assert.rejects(() => pcActive.createAnswer(), /InvalidStateError/)

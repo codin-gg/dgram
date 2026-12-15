@@ -49,8 +49,11 @@ export function packRecords (records, maxBytes = MAX_FLIGHT_DATAGRAM_BYTES) {
 }
 
 export class FlightController {
-  constructor (session) {
+  #onFail
+
+  constructor (session, onFail = null) {
     this.session = session
+    this.#onFail = onFail
     this.writeSeqByEpoch = [0n, 0n]
     this.lastFlightSpecs = null
     this.retransmitTimer = null
@@ -58,7 +61,7 @@ export class FlightController {
     this.lastDupRetransmitAt = -Infinity
   }
 
-  _writeMaterial () {
+  #writeMaterial () {
     const { role, keys } = this.session
     return {
       writeKey: role === 'client' ? keys.clientWriteKey : keys.serverWriteKey,
@@ -67,7 +70,7 @@ export class FlightController {
   }
 
   sendEncryptedRecord (contentType, plaintext) {
-    const { writeKey, writeIv } = this._writeMaterial()
+    const { writeKey, writeIv } = this.#writeMaterial()
     const seq = this.writeSeqByEpoch[1]++
     const pkt = sealRecord({
       contentType,
@@ -109,7 +112,7 @@ export class FlightController {
           fragment: spec.payload
         })
       }
-      const { writeKey, writeIv } = this._writeMaterial()
+      const { writeKey, writeIv } = this.#writeMaterial()
       const seq = this.writeSeqByEpoch[1]++
       return sealRecord({
         contentType: spec.contentType,
@@ -127,22 +130,22 @@ export class FlightController {
 
     if (armRetransmit) {
       this.retransmitCount = 0
-      this._scheduleRetransmit()
+      this.#scheduleRetransmit()
     }
   }
 
-  _scheduleRetransmit () {
+  #scheduleRetransmit () {
     this.clearRetransmit()
     const delay = this.session.retransmitTimeoutMs * Math.min(8, 1 << this.retransmitCount)
     this.retransmitTimer = this.session.timers.setTimeout(() => {
       if (this.session.state !== 'handshaking' || !this.lastFlightSpecs) return
       if (this.retransmitCount >= this.session.maxRetransmits) {
-        this.session._fail(new Error('DTLS handshake timed out after max retransmits'))
+        this.#onFail?.(new Error('DTLS handshake timed out after max retransmits'))
         return
       }
       this.retransmitCount++
       this.transmit(this.lastFlightSpecs, false)
-      this._scheduleRetransmit()
+      this.#scheduleRetransmit()
     }, delay)
     this.retransmitTimer?.unref?.()
   }

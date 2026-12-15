@@ -38,3 +38,18 @@ export function defaultCreateSocket () {
 export function isIpv4Literal (addr) {
   return /^\d{1,3}(\.\d{1,3}){3}$/.test(addr)
 }
+
+export function getEventHandler (map, type) {
+  return map.get(type) || null
+}
+
+export function setEventHandler (target, map, type, fn) {
+  const prev = map.get(type)
+  if (prev) target.removeEventListener(type, prev)
+  if (typeof fn === 'function') {
+    map.set(type, fn)
+    target.addEventListener(type, fn)
+  } else {
+    map.delete(type)
+  }
+}

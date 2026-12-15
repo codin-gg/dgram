@@ -7,6 +7,7 @@ import {
   CONTENT_CHANGE_CIPHER_SPEC,
   CONTENT_HANDSHAKE,
   ReplayWindow,
+  concatBytes,
   openRecord,
   parseDtlsRecords
 } from './record.js'
@@ -27,6 +28,8 @@ import {
 } from './statemachine.js'
 
 export class DtlsSession extends EventEmitter {
+  #ctx
+
   constructor (options) {
     super()
     const {
@@ -61,13 +64,13 @@ export class DtlsSession extends EventEmitter {
     this.state = 'new'
     this.extendedMasterSecret = false
     this.srtpProfile = null
-    this.clientRandom = role === 'client' ? crypto.randomBytes(32) : null
-    this.serverRandom = role === 'server' ? crypto.randomBytes(32) : null
-    this.cookieSecret = crypto.randomBytes(32)
+    this.clientRandom = role === 'client' ? crypto.getRandomValues(new Uint8Array(32)) : null
+    this.serverRandom = role === 'server' ? crypto.getRandomValues(new Uint8Array(32)) : null
+    this.cookieSecret = crypto.getRandomValues(new Uint8Array(32))
     this.ecdh = crypto.createECDH('prime256v1')
     this.ecdh.generateKeys()
 
-    this.flight = new FlightController(this)
+    this.flight = new FlightController(this, (err) => this.#fail(err))
     this.replayWindow = new ReplayWindow()
     this.reassembler = new HandshakeReassembler(0)
     this.handshakeSeqOut = 0
@@ -81,6 +84,16 @@ export class DtlsSession extends EventEmitter {
     this.keys = null
     this.peerSentCcs = false
     this.pendingEpoch1Records = []
+
+    this.#ctx = {
+      session: this,
+      abortWithAlert: (desc, message) => this.#abortWithAlert(desc, message),
+      acceptPeerCertificate: (body) => this.#acceptPeerCertificate(body),
+      computeCookie: (clientRandom) => this.#computeCookie(clientRandom),
+      deriveSessionKeys: (peerPub) => deriveEcdheSessionKeys(this.#ctx, peerPub),
+      transcriptBytes: () => this.#transcriptBytes(),
+      transcriptHash: () => this.#transcriptHash()
+    }
   }
 
   start () {
@@ -100,6 +113,10 @@ export class DtlsSession extends EventEmitter {
       this.flight.sendAlert(1, 0, true)
     }
     this.emit('close')
+  }
+
+  [Symbol.dispose] () {
+    this.close()
   }
 
   send (plaintext) {
@@ -139,24 +156,24 @@ export class DtlsSession extends EventEmitter {
       if (this.state === 'closed' || this.state === 'failed') break
 
       if (rec.epoch === 0) {
-        this._processEpoch0Record(rec)
+        this.#processEpoch0Record(rec)
       } else if (rec.epoch === 1) {
         if (!this.peerSentCcs || !this.keys) {
           if (this.pendingEpoch1Records.length < 32) {
             this.pendingEpoch1Records.push(rec)
           }
         } else {
-          this._processEpoch1Record(rec)
+          this.#processEpoch1Record(rec)
         }
       }
     }
   }
 
-  _processEpoch0Record (rec) {
+  #processEpoch0Record (rec) {
     if (rec.contentType === CONTENT_CHANGE_CIPHER_SPEC) {
       if (rec.fragment.byteLength === 1 && rec.fragment[0] === 1) {
         this.peerSentCcs = true
-        this._drainPendingEpoch1()
+        this.#drainPendingEpoch1()
       }
       return
     }
@@ -179,28 +196,28 @@ export class DtlsSession extends EventEmitter {
       }
       const messages = this.reassembler.pushRecordPayload(rec.fragment, 0)
       for (const msg of messages) {
-        this._dispatchHandshake(msg)
+        this.#dispatchHandshake(msg)
         if (this.state === 'failed' || this.state === 'closed') break
       }
-      this._drainPendingEpoch1()
+      this.#drainPendingEpoch1()
       return
     }
 
     if (rec.contentType === CONTENT_ALERT && rec.fragment.byteLength >= 2 && rec.fragment[0] === 2) {
-      this._fail(new Error(`Received fatal DTLS alert ${rec.fragment[1]}`))
+      this.#fail(new Error(`Received fatal DTLS alert ${rec.fragment[1]}`))
     }
   }
 
-  _drainPendingEpoch1 () {
+  #drainPendingEpoch1 () {
     if (!this.peerSentCcs || !this.keys || this.pendingEpoch1Records.length === 0) return
     const queued = this.pendingEpoch1Records.splice(0)
     for (const rec of queued) {
-      this._processEpoch1Record(rec)
+      this.#processEpoch1Record(rec)
       if (this.state === 'failed' || this.state === 'closed') break
     }
   }
 
-  _processEpoch1Record (rec) {
+  #processEpoch1Record (rec) {
     const readKey = this.role === 'client' ? this.keys.serverWriteKey : this.keys.clientWriteKey
     const readIv = this.role === 'client' ? this.keys.serverWriteIv : this.keys.clientWriteIv
     if (rec.contentType === CONTENT_HANDSHAKE && this.state === 'connected') {
@@ -226,7 +243,7 @@ export class DtlsSession extends EventEmitter {
 
     if (rec.contentType === CONTENT_HANDSHAKE) {
       for (const msg of this.reassembler.pushRecordPayload(plaintext, 1)) {
-        this._dispatchHandshake(msg)
+        this.#dispatchHandshake(msg)
       }
     } else if (rec.contentType === CONTENT_APPLICATION_DATA && this.state === 'connected') {
       this.emit('message', plaintext)
@@ -234,54 +251,39 @@ export class DtlsSession extends EventEmitter {
       if (plaintext[1] === 0) {
         this.close()
       } else if (plaintext[0] === 2) {
-        this._fail(new Error(`Received encrypted fatal DTLS alert ${plaintext[1]}`))
+        this.#fail(new Error(`Received encrypted fatal DTLS alert ${plaintext[1]}`))
       }
     }
   }
 
-  _dispatchHandshake (msg) {
-    if (this.role === 'server') {
-      handleServerHandshake(this, msg)
-    } else {
-      handleClientHandshake(this, msg)
-    }
+  #dispatchHandshake (msg) {
+    if (this.role === 'server') handleServerHandshake(this.#ctx, msg)
+    else handleClientHandshake(this.#ctx, msg)
   }
 
-  _deriveSessionKeys (peerEcdhPublicKey) {
-    return deriveEcdheSessionKeys(this, peerEcdhPublicKey)
-  }
-
-  _transcriptHash () {
+  #transcriptHash () {
     const hash = crypto.createHash('sha256')
     for (const chunk of this.transcriptChunks) hash.update(chunk)
-    return hash.digest()
+    return new Uint8Array(hash.digest())
   }
 
-  _transcriptBytes () {
-    let total = 0
-    for (const chunk of this.transcriptChunks) total += chunk.byteLength
-    const out = new Uint8Array(total)
-    let offset = 0
-    for (const chunk of this.transcriptChunks) {
-      out.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    return out
+  #transcriptBytes () {
+    return concatBytes(this.transcriptChunks)
   }
 
-  _computeCookie (clientRandom) {
-    return crypto.createHmac('sha256', this.cookieSecret).update(clientRandom).digest().subarray(0, 20)
+  #computeCookie (clientRandom) {
+    return new Uint8Array(crypto.createHmac('sha256', this.cookieSecret).update(clientRandom).digest().subarray(0, 20))
   }
 
-  _acceptPeerCertificate (body) {
+  #acceptPeerCertificate (body) {
     const certMsg = decodeCertificate(body)
     if (!certMsg) {
-      this._abortWithAlert(ALERT_BAD_CERTIFICATE, 'Malformed peer Certificate message')
+      this.#abortWithAlert(ALERT_BAD_CERTIFICATE, 'Malformed peer Certificate message')
       return false
     }
     const actualFp = computeCertFingerprint(certMsg.leafCertDer)
     if (this.remoteFingerprint && actualFp !== this.remoteFingerprint) {
-      this._abortWithAlert(
+      this.#abortWithAlert(
         ALERT_BAD_CERTIFICATE,
         `Remote certificate SHA-256 fingerprint mismatch: expected ${this.remoteFingerprint}, got ${actualFp}`
       )
@@ -293,18 +295,18 @@ export class DtlsSession extends EventEmitter {
       this.remoteCertDer = certMsg.leafCertDer
       return true
     } catch {
-      this._abortWithAlert(ALERT_BAD_CERTIFICATE, 'Failed to parse peer X.509 DER certificate')
+      this.#abortWithAlert(ALERT_BAD_CERTIFICATE, 'Failed to parse peer X.509 DER certificate')
       return false
     }
   }
 
-  _abortWithAlert (alertDescription, message) {
+  #abortWithAlert (alertDescription, message) {
     this.flight.clearRetransmit()
     this.flight.sendAlert(2, alertDescription, Boolean(this.keys && this.peerSentCcs))
-    this._fail(new Error(message))
+    this.#fail(new Error(message))
   }
 
-  _fail (err) {
+  #fail (err) {
     this.flight.clearRetransmit()
     this.state = 'failed'
     if (this.listenerCount('error') > 0) {

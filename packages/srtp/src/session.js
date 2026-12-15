@@ -59,18 +59,18 @@ function commitWindow (map, maxEntries, ssrc, index, extra = null) {
       entry.bitmap |= (1n << (-delta))
     }
   }
-  if (extra) {
-    if (extra.roc > entry.roc || (extra.roc === entry.roc && extra.seq > entry.sL)) {
-      entry.roc = extra.roc
-      entry.sL = extra.seq
-    } else if (entry.bitmap === 1n && entry.highest === index) {
-      entry.roc = extra.roc
-      entry.sL = extra.seq
-    }
+  if (extra && (extra.roc > entry.roc || (extra.roc === entry.roc && extra.seq > entry.sL))) {
+    entry.roc = extra.roc
+    entry.sL = extra.seq
   }
 }
 
 export class SrtpSession {
+  #txRtpState = new Map()
+  #rxRtpState = new Map()
+  #txRtcpIndex = new Map()
+  #rxRtcpState = new Map()
+
   constructor (options = {}) {
     const {
       profile = SRTP_AEAD_AES_128_GCM,
@@ -101,11 +101,11 @@ export class SrtpSession {
       ? { profile, ...remoteSessionKeys }
       : deriveSrtpSessionKeys(profile, remoteMasterKey, remoteMasterSalt)
 
-    this._txRtpState = new Map()
-    this._rxRtpState = new Map()
-    this._txRtcpIndex = new Map()
-    this._rxRtcpState = new Map()
     this.lastActivityAt = 0
+  }
+
+  get trackedSsrcCount () {
+    return Math.max(this.#rxRtpState.size, this.#rxRtcpState.size, this.#txRtpState.size, this.#txRtcpIndex.size)
   }
 
   static fromDtls (dtlsSession, options = {}) {
@@ -123,14 +123,14 @@ export class SrtpSession {
     })
   }
 
-  _nextOutboundRoc (ssrc, seq) {
-    let entry = this._txRtpState.get(ssrc)
+  #nextOutboundRoc (ssrc, seq) {
+    let entry = this.#txRtpState.get(ssrc)
     if (!entry) {
-      if (this._txRtpState.size >= this.maxTrackedSsrcs) {
-        this._txRtpState.delete(this._txRtpState.keys().next().value)
+      if (this.#txRtpState.size >= this.maxTrackedSsrcs) {
+        this.#txRtpState.delete(this.#txRtpState.keys().next().value)
       }
       entry = { roc: 0, lastSeq: seq }
-      this._txRtpState.set(ssrc, entry)
+      this.#txRtpState.set(ssrc, entry)
       return 0
     }
     if (seq < entry.lastSeq && (entry.lastSeq - seq) > 32768) {
@@ -146,7 +146,7 @@ export class SrtpSession {
     const header = parseRtpHeader(buf)
     if (!header) throw new TypeError('Invalid RTP packet header')
 
-    const roc = this._nextOutboundRoc(header.ssrc, header.sequenceNumber)
+    const roc = this.#nextOutboundRoc(header.ssrc, header.sequenceNumber)
     const headerBytes = buf.subarray(0, header.headerLength)
     const plaintext = buf.subarray(header.headerLength)
     this.lastActivityAt = this.timers.now()
@@ -159,7 +159,7 @@ export class SrtpSession {
     const header = parseRtpHeader(buf)
     if (!header) return null
 
-    const rxState = this._rxRtpState.get(header.ssrc)
+    const rxState = this.#rxRtpState.get(header.ssrc)
     const est = estimateRoc(rxState, header.sequenceNumber)
     if (!est) return null
     if (!this.allowReplay && !isAllowedByWindow(rxState, est.index)) return null
@@ -169,7 +169,7 @@ export class SrtpSession {
     const plain = openSrtpRtp(this.rxKeys, headerBytes, bodyAndTag, header.ssrc, est.roc, header.sequenceNumber)
     if (!plain) return null
 
-    commitWindow(this._rxRtpState, this.maxTrackedSsrcs, header.ssrc, est.index, {
+    commitWindow(this.#rxRtpState, this.maxTrackedSsrcs, header.ssrc, est.index, {
       roc: est.roc,
       seq: header.sequenceNumber
     })
@@ -185,12 +185,12 @@ export class SrtpSession {
     }
     const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
     const ssrc = dv.getUint32(4, false)
-    if (!this._txRtcpIndex.has(ssrc) && this._txRtcpIndex.size >= this.maxTrackedSsrcs) {
-      this._txRtcpIndex.delete(this._txRtcpIndex.keys().next().value)
+    if (!this.#txRtcpIndex.has(ssrc) && this.#txRtcpIndex.size >= this.maxTrackedSsrcs) {
+      this.#txRtcpIndex.delete(this.#txRtcpIndex.keys().next().value)
     }
-    const cur = this._txRtcpIndex.get(ssrc) ?? 0
+    const cur = this.#txRtcpIndex.get(ssrc) ?? 0
     const srtcpIndex = cur & 0x7fffffff
-    this._txRtcpIndex.set(ssrc, (srtcpIndex + 1) & 0x7fffffff)
+    this.#txRtcpIndex.set(ssrc, (srtcpIndex + 1) & 0x7fffffff)
     this.lastActivityAt = this.timers.now()
     return sealSrtpRtcp(this.txKeys, buf, ssrc, srtcpIndex)
   }
@@ -202,11 +202,11 @@ export class SrtpSession {
 
     const res = openSrtpRtcp(this.rxKeys, buf, (ssrc, indexBig) => {
       if (this.allowReplay) return true
-      return isAllowedByWindow(this._rxRtcpState.get(ssrc), indexBig)
+      return isAllowedByWindow(this.#rxRtcpState.get(ssrc), indexBig)
     })
     if (!res) return null
 
-    commitWindow(this._rxRtcpState, this.maxTrackedSsrcs, res.ssrc, BigInt(res.index))
+    commitWindow(this.#rxRtcpState, this.maxTrackedSsrcs, res.ssrc, BigInt(res.index))
     this.lastActivityAt = this.timers.now()
     return res.packet
   }
@@ -217,5 +217,16 @@ export class SrtpSession {
 
   unprotect (packet) {
     return isRtcpPacket(packet) ? this.unprotectRtcp(packet) : this.unprotectRtp(packet)
+  }
+
+  close () {
+    this.#txRtpState.clear()
+    this.#rxRtpState.clear()
+    this.#txRtcpIndex.clear()
+    this.#rxRtcpState.clear()
+  }
+
+  [Symbol.dispose] () {
+    this.close()
   }
 }

@@ -17,18 +17,20 @@ export const DEFAULT_SCTP_TIMERS = {
 }
 
 export class SctpOutboundController {
-  constructor (assoc) {
-    this.assoc = assoc
+  #ctx
+  #handshakeTimer = null
+  #handshakeRetries = 0
+  #handshakeChunk = null
+  #rtxTimer = null
+  #rtxRetries = 0
+
+  constructor (ctx) {
+    this.#ctx = ctx
+    this.assoc = ctx.assoc
     this.streamNextSsnOut = new Map()
     this.outboundQueue = []
     this.inFlight = new Map()
     this.bufferedByStream = new Map()
-
-    this.handshakeTimer = null
-    this.handshakeRetries = 0
-    this.handshakeChunk = null
-    this.rtxTimer = null
-    this.rtxRetries = 0
   }
 
   getBufferedAmount (streamId) {
@@ -120,8 +122,8 @@ export class SctpOutboundController {
     if (this.inFlight.size === 0) {
       this.clearRtxTimer()
     } else if (freedAny) {
-      this.rtxRetries = 0
-      this._armRtxTimer()
+      this.#rtxRetries = 0
+      this.#armRtxTimer()
     }
 
     for (const streamId of drainedStreams) {
@@ -160,9 +162,9 @@ export class SctpOutboundController {
 
     if (toSend.length > 0) {
       this.sendChunksBatched(toSend)
-      if (this.rtxTimer === null) {
-        this.rtxRetries = 0
-        this._armRtxTimer()
+      if (this.#rtxTimer === null) {
+        this.#rtxRetries = 0
+        this.#armRtxTimer()
       }
     }
   }
@@ -172,71 +174,71 @@ export class SctpOutboundController {
     let bytes = 12
     for (const c of chunks) {
       if (batch.length > 0 && bytes + c.byteLength > 1100) {
-        this.assoc._sendChunks(batch)
+        this.#ctx.sendChunks(batch)
         batch = []
         bytes = 12
       }
       batch.push(c)
       bytes += c.byteLength
     }
-    if (batch.length > 0) this.assoc._sendChunks(batch)
+    if (batch.length > 0) this.#ctx.sendChunks(batch)
   }
 
   sendHandshakeWithRetry (vtag, chunk) {
     this.clearHandshakeTimer()
-    this.handshakeChunk = { vtag, chunk }
-    this.handshakeRetries = 0
-    this.assoc._sendRawPacket(vtag, [chunk])
-    this._armHandshakeTimer()
+    this.#handshakeChunk = { vtag, chunk }
+    this.#handshakeRetries = 0
+    this.#ctx.sendRawPacket(vtag, [chunk])
+    this.#armHandshakeTimer()
   }
 
-  _armHandshakeTimer () {
-    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.handshakeRetries)
-    this.handshakeTimer = this.assoc.timers.setTimeout(() => {
-      if (!this.handshakeChunk || this.assoc.state === 'established' || this.assoc.state === 'closed') return
-      if (this.handshakeRetries >= this.assoc.maxRetransmits) {
-        this.assoc._failTimeout('SCTP association handshake timed out')
+  #armHandshakeTimer () {
+    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.#handshakeRetries)
+    this.#handshakeTimer = this.assoc.timers.setTimeout(() => {
+      if (!this.#handshakeChunk || this.assoc.state === 'established' || this.assoc.state === 'closed') return
+      if (this.#handshakeRetries >= this.assoc.maxRetransmits) {
+        this.#ctx.failTimeout('SCTP association handshake timed out')
         return
       }
-      this.handshakeRetries++
-      this.assoc._sendRawPacket(this.handshakeChunk.vtag, [this.handshakeChunk.chunk])
-      this._armHandshakeTimer()
+      this.#handshakeRetries++
+      this.#ctx.sendRawPacket(this.#handshakeChunk.vtag, [this.#handshakeChunk.chunk])
+      this.#armHandshakeTimer()
     }, delay)
-    this.handshakeTimer?.unref?.()
+    this.#handshakeTimer?.unref?.()
   }
 
-  _armRtxTimer () {
+  #armRtxTimer () {
     this.clearRtxTimer()
-    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.rtxRetries)
-    this.rtxTimer = this.assoc.timers.setTimeout(() => {
+    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.#rtxRetries)
+    this.#rtxTimer = this.assoc.timers.setTimeout(() => {
       if (this.assoc.state !== 'established' || this.inFlight.size === 0) return
-      if (this.rtxRetries >= this.assoc.maxRetransmits) {
-        this.assoc._failTimeout('SCTP data retransmission timed out')
+      if (this.#rtxRetries >= this.assoc.maxRetransmits) {
+        this.#ctx.failTimeout('SCTP data retransmission timed out')
         return
       }
-      this.rtxRetries++
+      this.#rtxRetries++
       const unacked = []
       for (const entry of this.inFlight.values()) {
         if (!entry.ackedByGap) unacked.push(entry.chunkBytes)
       }
       if (unacked.length > 0) this.sendChunksBatched(unacked)
-      this._armRtxTimer()
+      this.#armRtxTimer()
     }, delay)
-    this.rtxTimer?.unref?.()
+    this.#rtxTimer?.unref?.()
   }
 
   clearHandshakeTimer () {
-    if (this.handshakeTimer !== null) {
-      this.assoc.timers.clearTimeout(this.handshakeTimer)
-      this.handshakeTimer = null
+    if (this.#handshakeTimer !== null) {
+      this.assoc.timers.clearTimeout(this.#handshakeTimer)
+      this.#handshakeTimer = null
     }
-    this.handshakeChunk = null
+    this.#handshakeChunk = null
   }
 
   clearRtxTimer () {
-    if (this.rtxTimer !== null) {
-      this.assoc.timers.clearTimeout(this.rtxTimer)
-      this.rtxTimer = null
+    if (this.#rtxTimer !== null) {
+      this.assoc.timers.clearTimeout(this.#rtxTimer)
+      this.#rtxTimer = null
     }
   }
 

@@ -8,6 +8,12 @@ import { classifyPacket } from './demux.js'
 import { DEFAULT_RTC_TIMERS, defaultCreateSocket, defaultDiscoverAddresses, isIpv4Literal } from './ports.js'
 
 export class RtcTransport {
+  #bindPromise = null
+  #callbacks = null
+  #earlyDtlsPackets = []
+  #earlyRtpPackets = []
+  #iceProbeTimer = null
+
   constructor ({
     iceUfrag, icePwd, iceServers = [], iceTransportPolicy = 'all', useFullIce = false,
     aggressiveNomination = false, createSocket = defaultCreateSocket,
@@ -24,14 +30,9 @@ export class RtcTransport {
     this.remoteEndpoint = null
     this.closed = false
     this.socket = null
-    this._bindPromise = null
     this.dtls = null
     this.sctp = null
     this.srtp = null
-    this._callbacks = null
-    this._earlyDtlsPackets = []
-    this._earlyRtpPackets = []
-    this._iceProbeTimer = null
 
     const handleSelected = (peer) => {
       this.remoteEndpoint = { address: peer.address, port: peer.port }
@@ -53,7 +54,7 @@ export class RtcTransport {
         discoverAddresses: this.discoverAddresses,
         timers: this.timers,
         onPeerSelected: handleSelected,
-        onData: (msg, rinfo) => this._onPayloadPacket(msg, rinfo)
+        onData: (msg, rinfo) => this.#onPayloadPacket(msg, rinfo)
       })
       this.ice.on('statechange', (state) => {
         if (state === 'failed') this.onIceFailed?.()
@@ -99,46 +100,46 @@ export class RtcTransport {
       return
     }
     if (this.socket && this.localCandidates.length > 0) return
-    if (this._bindPromise) return this._bindPromise
+    if (this.#bindPromise) return this.#bindPromise
 
-    this._bindPromise = new Promise((resolve, reject) => {
-      const socket = this.createSocket()
-      this.socket = socket
+    const { promise, resolve, reject } = Promise.withResolvers()
+    this.#bindPromise = promise
+    const socket = this.createSocket()
+    this.socket = socket
 
-      const onBindError = (err) => {
-        this._bindPromise = null
-        this.socket = null
+    const onBindError = (err) => {
+      this.#bindPromise = null
+      this.socket = null
+      try { socket.close() } catch {}
+      reject(err)
+    }
+
+    socket.once('error', onBindError)
+    socket.on('message', (msg, rinfo) => this.#onUdpPacket(msg, rinfo))
+
+    socket.bind(0, '0.0.0.0', () => {
+      socket.removeListener('error', onBindError)
+      socket.on('error', () => {})
+      if (this.closed) {
         try { socket.close() } catch {}
-        reject(err)
-      }
-
-      socket.once('error', onBindError)
-      socket.on('message', (msg, rinfo) => this._onUdpPacket(msg, rinfo))
-
-      socket.bind(0, '0.0.0.0', () => {
-        socket.removeListener('error', onBindError)
-        socket.on('error', () => {})
-        if (this.closed) {
-          try { socket.close() } catch {}
-          resolve()
-          return
-        }
-        const { port } = socket.address()
-        const ips = this.discoverAddresses()
-        this.localCandidates = ips.map((address, idx) => ({
-          foundation: String(idx + 1),
-          component: 1,
-          protocol: 'udp',
-          priority: computeCandidatePriority(65535 - idx, 1, 126),
-          address,
-          port,
-          type: 'host'
-        }))
         resolve()
-      })
+        return
+      }
+      const { port } = socket.address()
+      const ips = this.discoverAddresses()
+      this.localCandidates = ips.map((address, idx) => ({
+        foundation: String(idx + 1),
+        component: 1,
+        protocol: 'udp',
+        priority: computeCandidatePriority(65535 - idx, 1, 126),
+        address,
+        port,
+        type: 'host'
+      }))
+      resolve()
     })
 
-    return this._bindPromise
+    return this.#bindPromise
   }
 
   startProtocols ({
@@ -166,15 +167,13 @@ export class RtcTransport {
     })
 
     for (const sid of reservedStreams) this.sctp.reserveStreamId(sid)
-    this._callbacks = callbacks
+    this.#callbacks = callbacks
     callbacks.onInitSctp?.(this.sctp)
 
     this.dtls.on('connect', () => {
       if (this.dtls.srtpProfile && !this.srtp) {
-        try {
-          this.srtp = SrtpSession.fromDtls(this.dtls, { timers: this.timers })
-          for (const pkt of this._earlyRtpPackets.splice(0)) this._handleSrtpPacket(pkt)
-        } catch {}
+        this.srtp = SrtpSession.fromDtls(this.dtls, { timers: this.timers })
+        for (const pkt of this.#earlyRtpPackets.splice(0)) this.#handleSrtpPacket(pkt)
       }
       if (isDtlsClient && this.sctp) this.sctp.start()
     })
@@ -191,8 +190,8 @@ export class RtcTransport {
     this.sctp.on('error', callbacks.onError)
     this.sctp.on('close', callbacks.onSctpClose)
 
-    if (this._earlyDtlsPackets.length > 0) {
-      for (const pkt of this._earlyDtlsPackets.splice(0)) this.dtls.handlePacket(pkt)
+    if (this.#earlyDtlsPackets.length > 0) {
+      for (const pkt of this.#earlyDtlsPackets.splice(0)) this.dtls.handlePacket(pkt)
     }
 
     if (this.useFullIce) {
@@ -209,7 +208,7 @@ export class RtcTransport {
     if (isDtlsClient && this.ice.selectedPeer) this.dtls.start()
   }
 
-  _onUdpPacket (msg, rinfo) {
+  #onUdpPacket (msg, rinfo) {
     if (this.closed) return
     const kind = classifyPacket(msg)
     if (kind === 'stun') {
@@ -217,10 +216,10 @@ export class RtcTransport {
       if (reply) this.sendUdp(reply, rinfo.address, rinfo.port)
       return
     }
-    this._onPayloadPacket(msg, rinfo)
+    this.#onPayloadPacket(msg, rinfo)
   }
 
-  _onPayloadPacket (msg, rinfo) {
+  #onPayloadPacket (msg, rinfo) {
     if (this.closed) return
     const kind = classifyPacket(msg)
     if (kind === 'dtls') {
@@ -228,26 +227,26 @@ export class RtcTransport {
         this.remoteEndpoint = { address: rinfo.address, port: rinfo.port }
       }
       if (!this.dtls) {
-        if (this._earlyDtlsPackets.length < 32) this._earlyDtlsPackets.push(new Uint8Array(msg))
+        if (this.#earlyDtlsPackets.length < 32) this.#earlyDtlsPackets.push(new Uint8Array(msg))
         return
       }
       this.dtls.handlePacket(msg)
     } else if (kind === 'rtp') {
-      this._handleSrtpPacket(msg)
+      this.#handleSrtpPacket(msg)
     }
   }
 
-  _handleSrtpPacket (msg) {
+  #handleSrtpPacket (msg) {
     if (!this.srtp) {
-      if (this._earlyRtpPackets.length < 32) this._earlyRtpPackets.push(new Uint8Array(msg))
+      if (this.#earlyRtpPackets.length < 32) this.#earlyRtpPackets.push(new Uint8Array(msg))
       return
     }
     if (isRtcpPacket(msg)) {
       const plain = this.srtp.unprotectRtcp(msg)
-      if (plain) this._callbacks?.onRtcp?.(plain)
+      if (plain) this.#callbacks?.onRtcp?.(plain)
     } else {
       const plain = this.srtp.unprotectRtp(msg)
-      if (plain) this._callbacks?.onRtp?.(plain)
+      if (plain) this.#callbacks?.onRtp?.(plain)
     }
   }
 
@@ -271,14 +270,14 @@ export class RtcTransport {
       for (const t of targets) this.sendUdp(this.ice.buildBindingRequest(), t.address, t.port)
     }
     sendProbe()
-    this._iceProbeTimer = this.timers.setInterval(sendProbe, 30)
-    this._iceProbeTimer?.unref?.()
+    this.#iceProbeTimer = this.timers.setInterval(sendProbe, 30)
+    this.#iceProbeTimer?.unref?.()
   }
 
   stopIceProbing () {
-    if (this._iceProbeTimer !== null) {
-      this.timers.clearInterval(this._iceProbeTimer)
-      this._iceProbeTimer = null
+    if (this.#iceProbeTimer !== null) {
+      this.timers.clearInterval(this.#iceProbeTimer)
+      this.#iceProbeTimer = null
     }
   }
 
@@ -297,8 +296,14 @@ export class RtcTransport {
     if (this.closed) return
     this.closed = true
     this.stopIceProbing()
-    if (this.sctp) { this.sctp.close(); this.sctp = null }
-    if (this.dtls) { this.dtls.close(); this.dtls = null }
+    if (this.sctp) {
+      this.sctp.close()
+      this.sctp = null
+    }
+    if (this.dtls) {
+      this.dtls.close()
+      this.dtls = null
+    }
     this.srtp = null
     if (this.useFullIce) {
       this.ice.close()
@@ -307,5 +312,9 @@ export class RtcTransport {
       try { this.socket.close() } catch {}
       this.socket = null
     }
+  }
+
+  [Symbol.dispose] () {
+    this.close()
   }
 }

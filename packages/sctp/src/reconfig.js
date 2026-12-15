@@ -34,15 +34,18 @@ export function encodeReconfigResponseChunk ({ reconfigResponseSeq, result = REC
 }
 
 export class SctpReconfigController {
-  constructor (assoc) {
-    this.assoc = assoc
-    this.localReconfigReqSeq = assoc.localInitialTsn
+  #ctx
+  #inFlightReq = null
+  #reconfigTimer = null
+
+  constructor (ctx) {
+    this.#ctx = ctx
+    this.assoc = ctx.assoc
+    this.localReconfigReqSeq = this.assoc.localInitialTsn
     this.lastPeerReconfigReqSeq = 0
     this.pendingIncomingResets = []
     this.localClosingStreams = new Set()
     this.pendingStreamResets = new Set()
-    this.inFlightReq = null
-    this.reconfigTimer = null
   }
 
   initPeerTsn (peerInitialTsn) {
@@ -50,11 +53,11 @@ export class SctpReconfigController {
   }
 
   clearTimer () {
-    if (this.reconfigTimer !== null) {
-      this.assoc.timers.clearTimeout(this.reconfigTimer)
-      this.reconfigTimer = null
+    if (this.#reconfigTimer !== null) {
+      this.assoc.timers.clearTimeout(this.#reconfigTimer)
+      this.#reconfigTimer = null
     }
-    this.inFlightReq = null
+    this.#inFlightReq = null
   }
 
   requestStreamReset (streamId) {
@@ -77,7 +80,7 @@ export class SctpReconfigController {
             })
           )
         } else if (tsnLte(param.sendNextTsn, this.assoc.cumulativeTsnAck)) {
-          this._applyIncomingReset(param, replyChunks)
+          this.#applyIncomingReset(param, replyChunks)
         } else if (!this.pendingIncomingResets.some((r) => r.reconfigRequestSeq === param.reconfigRequestSeq)) {
           this.pendingIncomingResets.push(param)
         }
@@ -95,11 +98,11 @@ export class SctpReconfigController {
           this.requestStreamReset(sid)
         }
       } else if (param.paramType === PARAM_RECONFIG_RESPONSE) {
-        if (this.inFlightReq && param.reconfigResponseSeq === this.inFlightReq.reqSeq) {
-          const streams = this.inFlightReq.streams
+        if (this.#inFlightReq && param.reconfigResponseSeq === this.#inFlightReq.reqSeq) {
+          const streams = this.#inFlightReq.streams
           this.clearTimer()
           for (const sid of streams) {
-            this.assoc._outbound.resetOutboundStream(sid)
+            this.#ctx.resetOutboundStream(sid)
           }
         }
       }
@@ -111,7 +114,7 @@ export class SctpReconfigController {
     const remaining = []
     for (const req of this.pendingIncomingResets) {
       if (tsnLte(req.sendNextTsn, this.assoc.cumulativeTsnAck)) {
-        this._applyIncomingReset(req, replyChunks)
+        this.#applyIncomingReset(req, replyChunks)
       } else {
         remaining.push(req)
       }
@@ -119,7 +122,7 @@ export class SctpReconfigController {
     this.pendingIncomingResets = remaining
   }
 
-  _applyIncomingReset (param, replyChunks) {
+  #applyIncomingReset (param, replyChunks) {
     this.lastPeerReconfigReqSeq = param.reconfigRequestSeq
     replyChunks.push(
       encodeReconfigResponseChunk({
@@ -128,17 +131,17 @@ export class SctpReconfigController {
       })
     )
     for (const sid of param.streams) {
-      this.assoc._reassembler.resetInboundStream(sid)
+      this.#ctx.resetInboundStream(sid)
       this.requestStreamReset(sid)
       this.assoc.emit('streamreset', sid)
     }
   }
 
   flushPending () {
-    if (this.inFlightReq || this.pendingStreamResets.size === 0 || this.assoc.state !== 'established') return
+    if (this.#inFlightReq || this.pendingStreamResets.size === 0 || this.assoc.state !== 'established') return
     const readyStreams = []
     for (const sid of this.pendingStreamResets) {
-      if (!this.assoc._outbound.hasQueuedForStream(sid)) readyStreams.push(sid)
+      if (!this.#ctx.hasQueuedForStream(sid)) readyStreams.push(sid)
     }
     if (readyStreams.length === 0) return
 
@@ -153,28 +156,28 @@ export class SctpReconfigController {
       sendNextTsn: lastAssignedTsn,
       streams: readyStreams
     })
-    this.inFlightReq = { reqSeq, chunk: reconfigChunk, streams: readyStreams, retries: 0 }
-    this.assoc._sendChunks([reconfigChunk])
-    this._armTimer()
+    this.#inFlightReq = { reqSeq, chunk: reconfigChunk, streams: readyStreams, retries: 0 }
+    this.#ctx.sendChunks([reconfigChunk])
+    this.#armTimer()
   }
 
-  _armTimer () {
-    if (this.reconfigTimer !== null) {
-      this.assoc.timers.clearTimeout(this.reconfigTimer)
-      this.reconfigTimer = null
+  #armTimer () {
+    if (this.#reconfigTimer !== null) {
+      this.assoc.timers.clearTimeout(this.#reconfigTimer)
+      this.#reconfigTimer = null
     }
-    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.inFlightReq.retries)
-    this.reconfigTimer = this.assoc.timers.setTimeout(() => {
-      if (this.assoc.state !== 'established' || !this.inFlightReq) return
-      if (this.inFlightReq.retries >= this.assoc.maxRetransmits) {
+    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.#inFlightReq.retries)
+    this.#reconfigTimer = this.assoc.timers.setTimeout(() => {
+      if (this.assoc.state !== 'established' || !this.#inFlightReq) return
+      if (this.#inFlightReq.retries >= this.assoc.maxRetransmits) {
         this.clearTimer()
-        this.assoc._failTimeout('SCTP stream reconfiguration timed out')
+        this.#ctx.failTimeout('SCTP stream reconfiguration timed out')
         return
       }
-      this.inFlightReq.retries++
-      this.assoc._sendChunks([this.inFlightReq.chunk])
-      this._armTimer()
+      this.#inFlightReq.retries++
+      this.#ctx.sendChunks([this.#inFlightReq.chunk])
+      this.#armTimer()
     }, delay)
-    this.reconfigTimer?.unref?.()
+    this.#reconfigTimer?.unref?.()
   }
 }

@@ -24,14 +24,24 @@ import { SctpReconfigController } from './reconfig.js'
 import { DEFAULT_SCTP_TIMERS, SctpOutboundController } from './outbound.js'
 
 function randomNonZeroU32 () {
+  const buf = new Uint8Array(4)
+  const dv = new DataView(buf.buffer)
   let v = 0
   while (v === 0) {
-    v = crypto.randomBytes(4).readUInt32BE(0)
+    crypto.getRandomValues(buf)
+    v = dv.getUint32(0, false)
   }
   return v
 }
 
 export class SctpAssociation extends EventEmitter {
+  #nextAutoStreamId
+  #reservedStreams = new Set()
+  #reassembler
+  #outbound
+  #reconfig
+  #cookieSecret = crypto.getRandomValues(new Uint8Array(32))
+
   constructor (options) {
     super()
     const {
@@ -67,36 +77,43 @@ export class SctpAssociation extends EventEmitter {
     this.localInitialTsn = randomNonZeroU32()
     this.nextTsn = this.localInitialTsn
     this.peerInitialTsn = 0
+    this.#nextAutoStreamId = isDtlsClient ? 0 : 1
 
-    this.cookieSecret = crypto.randomBytes(32)
-    this._nextAutoStreamId = isDtlsClient ? 0 : 1
-    this._reservedStreams = new Set()
+    const ctx = {
+      assoc: this,
+      sendChunks: (chunks) => this.#sendChunks(chunks),
+      sendRawPacket: (vtag, chunks) => this.#sendRawPacket(vtag, chunks),
+      failTimeout: (msg) => this.#failTimeout(msg),
+      resetOutboundStream: (sid) => this.#outbound.resetOutboundStream(sid),
+      resetInboundStream: (sid) => this.#reassembler.resetInboundStream(sid),
+      hasQueuedForStream: (sid) => this.#outbound.hasQueuedForStream(sid)
+    }
 
-    this._reassembler = new SctpReassembler({ maxReceiveChunks })
-    this._outbound = new SctpOutboundController(this)
-    this._reconfig = new SctpReconfigController(this)
+    this.#reassembler = new SctpReassembler({ maxReceiveChunks })
+    this.#outbound = new SctpOutboundController(ctx)
+    this.#reconfig = new SctpReconfigController(ctx)
   }
 
   get cumulativeTsnAck () {
-    return this._reassembler.cumulativeTsnAck
+    return this.#reassembler.cumulativeTsnAck
   }
 
   reserveStreamId (streamId) {
-    this._reservedStreams.add(streamId)
+    this.#reservedStreams.add(streamId)
   }
 
   allocateStreamId () {
-    while (this._reservedStreams.has(this._nextAutoStreamId)) {
-      this._nextAutoStreamId += 2
+    while (this.#reservedStreams.has(this.#nextAutoStreamId)) {
+      this.#nextAutoStreamId += 2
     }
-    const id = this._nextAutoStreamId
-    this._reservedStreams.add(id)
-    this._nextAutoStreamId += 2
+    const id = this.#nextAutoStreamId
+    this.#reservedStreams.add(id)
+    this.#nextAutoStreamId += 2
     return id
   }
 
   getBufferedAmount (streamId) {
-    return this._outbound.getBufferedAmount(streamId)
+    return this.#outbound.getBufferedAmount(streamId)
   }
 
   start () {
@@ -107,20 +124,24 @@ export class SctpAssociation extends EventEmitter {
       initiateTag: this.localTag,
       initialTsn: this.localInitialTsn
     })
-    this._outbound.sendHandshakeWithRetry(0, initChunk)
+    this.#outbound.sendHandshakeWithRetry(0, initChunk)
   }
 
   close () {
     if (this.state === 'closed') return
-    this._outbound.clearAllTimers()
-    this._reconfig.clearTimer()
+    this.#outbound.clearAllTimers()
+    this.#reconfig.clearTimer()
     if (this.state === 'established' && this.remoteTag !== 0) {
       const body = new Uint8Array(4)
       new DataView(body.buffer).setUint32(0, this.cumulativeTsnAck >>> 0, false)
-      this._sendChunks([wrapChunk(CHUNK_SHUTDOWN, 0, body)])
+      this.#sendChunks([wrapChunk(CHUNK_SHUTDOWN, 0, body)])
     }
     this.state = 'closed'
     this.emit('close')
+  }
+
+  [Symbol.dispose] () {
+    this.close()
   }
 
   sendMessage (streamId, ppid, payload, options = {}) {
@@ -131,11 +152,11 @@ export class SctpAssociation extends EventEmitter {
     if (data.byteLength === 0) {
       throw new TypeError('SCTP DATA chunk userData must be at least 1 byte (use PPID 56/57 for empty)')
     }
-    this._outbound.enqueueMessage(streamId, ppid, data, options)
+    this.#outbound.enqueueMessage(streamId, ppid, data, options)
   }
 
   resetStream (streamId) {
-    this._reconfig.requestStreamReset(streamId)
+    this.#reconfig.requestStreamReset(streamId)
   }
 
   handlePacket (bytes) {
@@ -149,130 +170,130 @@ export class SctpAssociation extends EventEmitter {
       if (chunk.type === CHUNK_INIT) {
         if (pkt.verificationTag !== 0) continue
         this.remotePort = pkt.srcPort
-        const cookie = this._createSignedCookie(chunk.initiateTag, chunk.initialTsn)
+        const cookie = this.#createSignedCookie(chunk.initiateTag, chunk.initialTsn)
         const initAck = encodeInitChunk({
           isAck: true,
           initiateTag: this.localTag,
           initialTsn: this.localInitialTsn,
           stateCookie: cookie
         })
-        this._sendRawPacket(chunk.initiateTag, [initAck])
+        this.#sendRawPacket(chunk.initiateTag, [initAck])
       } else if (chunk.type === CHUNK_INIT_ACK) {
         if (this.state !== 'cookie-wait' || pkt.verificationTag !== this.localTag || !chunk.stateCookie) continue
-        this._latchPeerInit(chunk.initiateTag, chunk.initialTsn)
+        this.#latchPeerInit(chunk.initiateTag, chunk.initialTsn)
         this.state = 'cookie-echoed'
-        this._outbound.sendHandshakeWithRetry(this.remoteTag, wrapChunk(CHUNK_COOKIE_ECHO, 0, chunk.stateCookie))
+        this.#outbound.sendHandshakeWithRetry(this.remoteTag, wrapChunk(CHUNK_COOKIE_ECHO, 0, chunk.stateCookie))
       } else if (chunk.type === CHUNK_COOKIE_ECHO) {
-        const parsedCookie = this._verifySignedCookie(chunk.cookie)
+        const parsedCookie = this.#verifySignedCookie(chunk.cookie)
         if (!parsedCookie) continue
-        this._outbound.clearHandshakeTimer()
+        this.#outbound.clearHandshakeTimer()
         if (
           this.state !== 'established' ||
           this.remoteTag !== parsedCookie.peerTag ||
           this.peerInitialTsn !== parsedCookie.peerInitialTsn
         ) {
-          this._latchPeerInit(parsedCookie.peerTag, parsedCookie.peerInitialTsn)
+          this.#latchPeerInit(parsedCookie.peerTag, parsedCookie.peerInitialTsn)
         }
         replyChunks.push(wrapChunk(CHUNK_COOKIE_ACK, 0, new Uint8Array(0)))
-        this._enterEstablished()
+        this.#enterEstablished()
       } else if (chunk.type === CHUNK_COOKIE_ACK) {
         if (this.state !== 'cookie-echoed' || pkt.verificationTag !== this.localTag) continue
-        this._outbound.clearHandshakeTimer()
-        this._enterEstablished()
+        this.#outbound.clearHandshakeTimer()
+        this.#enterEstablished()
       } else if (chunk.type === CHUNK_HEARTBEAT) {
         replyChunks.push(wrapChunk(CHUNK_HEARTBEAT_ACK, 0, chunk.info))
       } else if (chunk.type === CHUNK_SHUTDOWN || chunk.type === CHUNK_SHUTDOWN_ACK) {
         const ackType = chunk.type === CHUNK_SHUTDOWN ? CHUNK_SHUTDOWN_ACK : CHUNK_SHUTDOWN_COMPLETE
         replyChunks.push(wrapChunk(ackType, 0, new Uint8Array(0)))
-        this._closeImmediate()
+        this.#closeImmediate()
       } else if (chunk.type === CHUNK_ABORT || chunk.type === CHUNK_SHUTDOWN_COMPLETE) {
-        this._closeImmediate()
+        this.#closeImmediate()
       } else if (chunk.type === CHUNK_DATA && pkt.verificationTag === this.localTag) {
         sawData = true
-        this._reassembler.pushDataChunk(chunk)
+        this.#reassembler.pushDataChunk(chunk)
       } else if (chunk.type === CHUNK_SACK && pkt.verificationTag === this.localTag) {
-        this._outbound.onSackChunk(chunk)
+        this.#outbound.onSackChunk(chunk)
       } else if (chunk.type === CHUNK_RECONFIG && pkt.verificationTag === this.localTag) {
-        this._reconfig.handleChunk(chunk, replyChunks)
+        this.#reconfig.handleChunk(chunk, replyChunks)
       }
     }
 
     if (sawData) {
-      for (const msg of this._reassembler.drainReadyMessages()) {
+      for (const msg of this.#reassembler.drainReadyMessages()) {
         this.emit('message', msg)
       }
-      this._reconfig.processDeferredIncoming(replyChunks)
-      replyChunks.unshift(this._reassembler.buildSackChunk())
+      this.#reconfig.processDeferredIncoming(replyChunks)
+      replyChunks.unshift(this.#reassembler.buildSackChunk())
     }
 
     if (replyChunks.length > 0 && this.remoteTag !== 0) {
-      this._sendChunks(replyChunks)
+      this.#sendChunks(replyChunks)
     }
 
     if (this.state === 'established') {
-      this._outbound.flush()
-      this._reconfig.flushPending()
+      this.#outbound.flush()
+      this.#reconfig.flushPending()
     }
   }
 
-  _latchPeerInit (peerTag, peerInitialTsn) {
+  #latchPeerInit (peerTag, peerInitialTsn) {
     this.remoteTag = peerTag
     this.peerInitialTsn = peerInitialTsn
-    this._reassembler.initPeerTsn(peerInitialTsn)
-    this._reconfig.initPeerTsn(peerInitialTsn)
+    this.#reassembler.initPeerTsn(peerInitialTsn)
+    this.#reconfig.initPeerTsn(peerInitialTsn)
   }
 
-  _enterEstablished () {
+  #enterEstablished () {
     if (this.state !== 'established') {
       this.state = 'established'
       this.emit('connect')
     }
   }
 
-  _closeImmediate () {
+  #closeImmediate () {
     if (this.state === 'closed') return
-    this._outbound.clearAllTimers()
-    this._reconfig.clearTimer()
+    this.#outbound.clearAllTimers()
+    this.#reconfig.clearTimer()
     this.state = 'closed'
     this.emit('close')
   }
 
-  _failTimeout (message) {
-    this._outbound.clearAllTimers()
-    this._reconfig.clearTimer()
+  #failTimeout (message) {
+    this.#outbound.clearAllTimers()
+    this.#reconfig.clearTimer()
     this.state = 'closed'
     if (this.listenerCount('error') > 0) {
       this.emit('error', new Error(message))
     }
   }
 
-  _createSignedCookie (peerTag, peerInitialTsn) {
+  #createSignedCookie (peerTag, peerInitialTsn) {
     const out = new Uint8Array(48)
     const dv = new DataView(out.buffer)
     dv.setUint32(0, peerTag >>> 0, false)
     dv.setUint32(4, peerInitialTsn >>> 0, false)
     dv.setUint32(8, this.localTag >>> 0, false)
     dv.setUint32(12, this.localInitialTsn >>> 0, false)
-    const mac = crypto.createHmac('sha256', this.cookieSecret).update(out.subarray(0, 16)).digest()
+    const mac = crypto.createHmac('sha256', this.#cookieSecret).update(out.subarray(0, 16)).digest()
     out.set(mac, 16)
     return out
   }
 
-  _verifySignedCookie (cookie) {
+  #verifySignedCookie (cookie) {
     if (!cookie || cookie.byteLength !== 48) return null
     const payload = cookie.subarray(0, 16)
-    const expected = crypto.createHmac('sha256', this.cookieSecret).update(payload).digest()
+    const expected = crypto.createHmac('sha256', this.#cookieSecret).update(payload).digest()
     if (!crypto.timingSafeEqual(cookie.subarray(16, 48), expected)) return null
     const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength)
     if (dv.getUint32(8, false) !== this.localTag) return null
     return { peerTag: dv.getUint32(0, false), peerInitialTsn: dv.getUint32(4, false) }
   }
 
-  _sendChunks (chunks) {
-    this._sendRawPacket(this.remoteTag, chunks)
+  #sendChunks (chunks) {
+    this.#sendRawPacket(this.remoteTag, chunks)
   }
 
-  _sendRawPacket (verificationTag, chunks) {
+  #sendRawPacket (verificationTag, chunks) {
     this.sendPacket(encodeSctpPacket({
       srcPort: this.localPort,
       dstPort: this.remotePort,

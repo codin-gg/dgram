@@ -1,5 +1,4 @@
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import { RTCP_HEADER_LENGTH } from './rtp.js'
 
 export const SRTP_AES128_CM_HMAC_SHA1_80 = 0x0001
@@ -14,6 +13,24 @@ export const LABEL_SRTP_SALT = 0x02
 export const LABEL_SRTCP_CIPHER_KEY = 0x03
 export const LABEL_SRTCP_AUTH_KEY = 0x04
 export const LABEL_SRTCP_SALT = 0x05
+
+function uint32Bytes (val) {
+  const b = new Uint8Array(4)
+  new DataView(b.buffer).setUint32(0, val >>> 0, false)
+  return b
+}
+
+function concatBytes (parts) {
+  let total = 0
+  for (const p of parts) total += p.byteLength
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
+}
 
 export function aesCmPrf (masterKey, masterSalt, label, outputLength, indexDivKdr = 0n) {
   if (!masterKey || masterKey.byteLength !== 16) {
@@ -33,8 +50,9 @@ export function aesCmPrf (masterKey, masterSalt, label, outputLength, indexDivKd
   }
 
   const cipher = crypto.createCipheriv('aes-128-ctr', masterKey, iv)
-  const out = Buffer.concat([cipher.update(Buffer.alloc(outputLength)), cipher.final()])
-  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
+  const p1 = cipher.update(new Uint8Array(outputLength))
+  const p2 = cipher.final()
+  return concatBytes([p1, p2])
 }
 
 export function deriveSrtpSessionKeys (profile, masterKey, masterSalt) {
@@ -121,29 +139,16 @@ export function sealSrtpRtp (keys, headerBytes, plaintext, ssrc, roc, seq) {
     const ct = cipher.update(plaintext)
     const fin = cipher.final()
     const tag = cipher.getAuthTag()
-    const out = new Uint8Array(headerBytes.byteLength + ct.byteLength + fin.byteLength + GCM_TAG_LENGTH)
-    out.set(headerBytes, 0)
-    out.set(ct, headerBytes.byteLength)
-    out.set(fin, headerBytes.byteLength + ct.byteLength)
-    out.set(tag, out.byteLength - GCM_TAG_LENGTH)
-    return out
+    return concatBytes([headerBytes, ct, fin, tag])
   }
 
   const iv = buildAesCmRtpIv(keys.srtpSalt, ssrc, roc, seq)
   const cipher = crypto.createCipheriv('aes-128-ctr', keys.srtpKey, iv)
   const ct = cipher.update(plaintext)
   const fin = cipher.final()
-  const out = new Uint8Array(headerBytes.byteLength + ct.byteLength + fin.byteLength + SHA1_80_TAG_LENGTH)
-  out.set(headerBytes, 0)
-  out.set(ct, headerBytes.byteLength)
-  out.set(fin, headerBytes.byteLength + ct.byteLength)
-
-  const rocBuf = Buffer.alloc(4)
-  rocBuf.writeUInt32BE(roc >>> 0, 0)
-  const authPrefix = out.subarray(0, out.byteLength - SHA1_80_TAG_LENGTH)
-  const mac = crypto.createHmac('sha1', keys.srtpAuthKey).update(authPrefix).update(rocBuf).digest()
-  out.set(mac.subarray(0, SHA1_80_TAG_LENGTH), out.byteLength - SHA1_80_TAG_LENGTH)
-  return out
+  const rocBuf = uint32Bytes(roc)
+  const mac = crypto.createHmac('sha1', keys.srtpAuthKey).update(headerBytes).update(ct).update(fin).update(rocBuf).digest()
+  return concatBytes([headerBytes, ct, fin, mac.subarray(0, SHA1_80_TAG_LENGTH)])
 }
 
 export function openSrtpRtp (keys, headerBytes, bodyAndTag, ssrc, roc, seq) {
@@ -157,11 +162,7 @@ export function openSrtpRtp (keys, headerBytes, bodyAndTag, ssrc, roc, seq) {
       decipher.setAuthTag(tag)
       const p1 = decipher.update(ct)
       const p2 = decipher.final()
-      const out = new Uint8Array(headerBytes.byteLength + p1.byteLength + p2.byteLength)
-      out.set(headerBytes, 0)
-      out.set(p1, headerBytes.byteLength)
-      out.set(p2, headerBytes.byteLength + p1.byteLength)
-      return out
+      return concatBytes([headerBytes, p1, p2])
     } catch {
       return null
     }
@@ -170,56 +171,37 @@ export function openSrtpRtp (keys, headerBytes, bodyAndTag, ssrc, roc, seq) {
   if (bodyAndTag.byteLength < SHA1_80_TAG_LENGTH) return null
   const ct = bodyAndTag.subarray(0, bodyAndTag.byteLength - SHA1_80_TAG_LENGTH)
   const actualTag = bodyAndTag.subarray(bodyAndTag.byteLength - SHA1_80_TAG_LENGTH)
-  const rocBuf = Buffer.alloc(4)
-  rocBuf.writeUInt32BE(roc >>> 0, 0)
+  const rocBuf = uint32Bytes(roc)
   const expected = crypto.createHmac('sha1', keys.srtpAuthKey).update(headerBytes).update(ct).update(rocBuf).digest().subarray(0, SHA1_80_TAG_LENGTH)
   if (!crypto.timingSafeEqual(expected, actualTag)) return null
 
   const decipher = crypto.createDecipheriv('aes-128-ctr', keys.srtpKey, buildAesCmRtpIv(keys.srtpSalt, ssrc, roc, seq))
   const p1 = decipher.update(ct)
   const p2 = decipher.final()
-  const out = new Uint8Array(headerBytes.byteLength + p1.byteLength + p2.byteLength)
-  out.set(headerBytes, 0)
-  out.set(p1, headerBytes.byteLength)
-  out.set(p2, headerBytes.byteLength + p1.byteLength)
-  return out
+  return concatBytes([headerBytes, p1, p2])
 }
 
 export function sealSrtpRtcp (keys, rtcpPacket, ssrc, srtcpIndex) {
   const header = rtcpPacket.subarray(0, RTCP_HEADER_LENGTH)
   const body = rtcpPacket.subarray(RTCP_HEADER_LENGTH)
-  const eIndex = ((0x80000000 | (srtcpIndex & 0x7fffffff)) >>> 0)
-  const trailer = Buffer.alloc(4)
-  trailer.writeUInt32BE(eIndex, 0)
+  const trailer = uint32Bytes((0x80000000 | (srtcpIndex & 0x7fffffff)) >>> 0)
 
   if (keys.profile === SRTP_AEAD_AES_128_GCM) {
-    const aad = Buffer.concat([Buffer.from(header), trailer])
+    const aad = concatBytes([header, trailer])
     const cipher = crypto.createCipheriv('aes-128-gcm', keys.srtcpKey, buildGcmRtcpIv(keys.srtcpSalt, ssrc, srtcpIndex))
     cipher.setAAD(aad)
     const ct = cipher.update(body)
     const fin = cipher.final()
     const tag = cipher.getAuthTag()
-    const out = new Uint8Array(8 + ct.byteLength + fin.byteLength + GCM_TAG_LENGTH + 4)
-    out.set(header, 0)
-    out.set(ct, 8)
-    out.set(fin, 8 + ct.byteLength)
-    out.set(tag, out.byteLength - 20)
-    out.set(trailer, out.byteLength - 4)
-    return out
+    return concatBytes([header, ct, fin, tag, trailer])
   }
 
   const cipher = crypto.createCipheriv('aes-128-ctr', keys.srtcpKey, buildAesCmRtcpIv(keys.srtcpSalt, ssrc, srtcpIndex))
   const ct = cipher.update(body)
   const fin = cipher.final()
-  const out = new Uint8Array(8 + ct.byteLength + fin.byteLength + 4 + SHA1_80_TAG_LENGTH)
-  out.set(header, 0)
-  out.set(ct, 8)
-  out.set(fin, 8 + ct.byteLength)
-  out.set(trailer, out.byteLength - 14)
-  const prefix = out.subarray(0, out.byteLength - SHA1_80_TAG_LENGTH)
+  const prefix = concatBytes([header, ct, fin, trailer])
   const mac = crypto.createHmac('sha1', keys.srtcpAuthKey).update(prefix).digest()
-  out.set(mac.subarray(0, SHA1_80_TAG_LENGTH), out.byteLength - SHA1_80_TAG_LENGTH)
-  return out
+  return concatBytes([prefix, mac.subarray(0, SHA1_80_TAG_LENGTH)])
 }
 
 export function openSrtpRtcp (keys, srtcpPacket, checkReplay) {
@@ -240,23 +222,16 @@ export function openSrtpRtcp (keys, srtcpPacket, checkReplay) {
     try {
       const decipher = crypto.createDecipheriv('aes-128-gcm', keys.srtcpKey, buildGcmRtcpIv(keys.srtcpSalt, ssrc, index))
       if (encrypted) {
-        decipher.setAAD(Buffer.concat([Buffer.from(header), Buffer.from(idxBytes)]))
+        decipher.setAAD(concatBytes([header, idxBytes]))
         decipher.setAuthTag(tag)
         const p1 = decipher.update(body)
         const p2 = decipher.final()
-        const out = new Uint8Array(8 + p1.byteLength + p2.byteLength)
-        out.set(header, 0)
-        out.set(p1, 8)
-        out.set(p2, 8 + p1.byteLength)
-        return { packet: out, ssrc, index }
+        return { packet: concatBytes([header, p1, p2]), ssrc, index }
       }
-      decipher.setAAD(Buffer.concat([Buffer.from(header), Buffer.from(body), Buffer.from(idxBytes)]))
+      decipher.setAAD(concatBytes([header, body, idxBytes]))
       decipher.setAuthTag(tag)
       decipher.final()
-      const out = new Uint8Array(8 + body.byteLength)
-      out.set(header, 0)
-      out.set(body, 8)
-      return { packet: out, ssrc, index }
+      return { packet: concatBytes([header, body]), ssrc, index }
     } catch {
       return null
     }
@@ -276,17 +251,10 @@ export function openSrtpRtcp (keys, srtcpPacket, checkReplay) {
   const header = srtcpPacket.subarray(0, 8)
   const body = srtcpPacket.subarray(8, authLen - 4)
   if (!encrypted) {
-    const out = new Uint8Array(8 + body.byteLength)
-    out.set(header, 0)
-    out.set(body, 8)
-    return { packet: out, ssrc, index }
+    return { packet: concatBytes([header, body]), ssrc, index }
   }
   const decipher = crypto.createDecipheriv('aes-128-ctr', keys.srtcpKey, buildAesCmRtcpIv(keys.srtcpSalt, ssrc, index))
   const p1 = decipher.update(body)
   const p2 = decipher.final()
-  const out = new Uint8Array(8 + p1.byteLength + p2.byteLength)
-  out.set(header, 0)
-  out.set(p1, 8)
-  out.set(p2, 8 + p1.byteLength)
-  return { packet: out, ssrc, index }
+  return { packet: concatBytes([header, p1, p2]), ssrc, index }
 }

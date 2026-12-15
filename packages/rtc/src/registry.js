@@ -11,61 +11,80 @@ import {
 import { RTCDataChannel } from './channel.js'
 
 export class DataChannelRegistry {
-  constructor (pc) {
-    this.pc = pc
-    this.byStream = new Map()
-    this.pendingLocal = []
+  #pc
+  #getSctp
+  #byStream = new Map()
+  #pendingLocal = []
+  #controllers = new WeakMap()
+  #ops
+
+  constructor (pc, getSctp) {
+    this.#pc = pc
+    this.#getSctp = getSctp
+    this.#ops = {
+      isSctpEstablished: () => Boolean(this.sctp && this.sctp.state === 'established'),
+      getBufferedAmount: (dc) => this.getBufferedAmount(dc),
+      sendData: (dc, data) => this.sendData(dc, data),
+      closeChannel: (dc) => this.closeChannel(dc)
+    }
   }
 
   get sctp () {
-    return this.pc._transport.sctp
+    return this.#getSctp()
+  }
+
+  #buildChannel (label, options) {
+    let ctrl
+    const dc = new RTCDataChannel(this.#ops, label, options, (c) => { ctrl = c })
+    this.#controllers.set(dc, ctrl)
+    return { dc, ctrl }
   }
 
   create (label, options = {}) {
-    const dc = new RTCDataChannel(this.pc, label, options)
+    const { dc, ctrl } = this.#buildChannel(label, options)
     const sctp = this.sctp
 
     if (dc.negotiated) {
-      this.byStream.set(dc.id, dc)
+      this.#byStream.set(dc.id, dc)
       if (sctp) {
         sctp.reserveStreamId(dc.id)
-        if (sctp.state === 'established') queueMicrotask(() => dc._markOpen())
+        if (sctp.state === 'established') queueMicrotask(() => ctrl.markOpen())
       }
       return dc
     }
 
     if (sctp) {
       const sid = sctp.allocateStreamId()
-      dc._assignId(sid)
-      this.byStream.set(sid, dc)
+      ctrl.assignId(sid)
+      this.#byStream.set(sid, dc)
       if (sctp.state === 'established') {
         this.sendDcepOpen(dc)
       } else {
-        this.pendingLocal.push(dc)
+        this.#pendingLocal.push(dc)
       }
     } else {
-      this.pendingLocal.push(dc)
+      this.#pendingLocal.push(dc)
     }
     return dc
   }
 
   reservedStreamIds () {
-    return this.byStream.keys()
+    return this.#byStream.keys()
   }
 
   initSctpStreams (sctp) {
-    for (const dc of this.pendingLocal) {
-      if (dc.id === null) dc._assignId(sctp.allocateStreamId())
+    for (const dc of this.#pendingLocal) {
+      if (dc.id === null) this.#controllers.get(dc).assignId(sctp.allocateStreamId())
       else sctp.reserveStreamId(dc.id)
-      this.byStream.set(dc.id, dc)
+      this.#byStream.set(dc.id, dc)
     }
   }
 
   onSctpConnect () {
-    for (const dc of this.byStream.values()) {
-      if (dc.negotiated) dc._markOpen()
+    for (const dc of this.#byStream.values()) {
+      if (dc.negotiated) this.#controllers.get(dc).markOpen()
     }
-    for (const dc of this.pendingLocal.splice(0)) {
+    for (const dc of this.#pendingLocal.splice(0)) {
       this.sendDcepOpen(dc)
     }
   }
@@ -89,9 +108,10 @@ export class DataChannelRegistry {
       const dcep = decodeDcepMessage(payload)
       if (!dcep) return
       if (dcep.messageType === DCEP_DATA_CHANNEL_ACK) {
-        this.byStream.get(streamId)?._markOpen()
+        const dc = this.#byStream.get(streamId)
+        if (dc) this.#controllers.get(dc).markOpen()
       } else if (dcep.messageType === DCEP_DATA_CHANNEL_OPEN && sctp) {
-        const dc = new RTCDataChannel(this.pc, dcep.label, {
+        const { dc, ctrl } = this.#buildChannel(dcep.label, {
           ordered: dcep.ordered,
           maxPacketLifeTime: dcep.maxPacketLifeTime,
           maxRetransmits: dcep.maxRetransmits,
@@ -100,43 +120,45 @@ export class DataChannelRegistry {
           id: streamId
         })
         sctp.reserveStreamId(streamId)
-        this.byStream.set(streamId, dc)
+        this.#byStream.set(streamId, dc)
         sctp.sendMessage(streamId, PPID_DCEP, encodeDataChannelAck(), { ordered: true, userByteLength: 0 })
-        this.pc.dispatchEvent(Object.assign(new Event('datachannel'), { channel: dc }))
-        dc._markOpen()
+        this.#pc.dispatchEvent(Object.assign(new Event('datachannel'), { channel: dc }))
+        ctrl.markOpen()
       }
       return
     }
 
-    const dc = this.byStream.get(streamId)
+    const dc = this.#byStream.get(streamId)
     if (!dc) return
     const decoded = decodeUserPayload(ppid, payload)
     if (decoded === null) return
-    if (dc.readyState === 'connecting') dc._markOpen()
-    dc._deliverMessage(decoded)
+    const ctrl = this.#controllers.get(dc)
+    if (dc.readyState === 'connecting') ctrl.markOpen()
+    ctrl.deliverMessage(decoded)
   }
 
   onBufferedAmountChange ({ streamId, bufferedAmount }) {
-    this.byStream.get(streamId)?._notifyBufferedAmount(bufferedAmount)
+    const dc = this.#byStream.get(streamId)
+    if (dc) this.#controllers.get(dc).notifyBufferedAmount(bufferedAmount)
   }
 
   onStreamReset (streamId) {
-    const dc = this.byStream.get(streamId)
+    const dc = this.#byStream.get(streamId)
     if (dc) {
-      this.byStream.delete(streamId)
-      dc._markClosed()
+      this.#byStream.delete(streamId)
+      this.#controllers.get(dc).markClosed()
     }
   }
 
   emitErrorAll (err) {
-    for (const dc of this.byStream.values()) dc._emitError(err)
+    for (const dc of this.#byStream.values()) this.#controllers.get(dc).emitError(err)
   }
 
   closeAll () {
-    for (const dc of this.byStream.values()) dc._markClosed()
-    for (const dc of this.pendingLocal) dc._markClosed()
-    this.byStream.clear()
-    this.pendingLocal.length = 0
+    for (const dc of this.#byStream.values()) this.#controllers.get(dc).markClosed()
+    for (const dc of this.#pendingLocal) this.#controllers.get(dc).markClosed()
+    this.#byStream.clear()
+    this.#pendingLocal.length = 0
   }
 
   getBufferedAmount (dc) {
@@ -157,7 +179,7 @@ export class DataChannelRegistry {
 
   closeChannel (dc) {
     const sctp = this.sctp
-    if (!sctp || dc.id === null || sctp.state !== 'established') dc._markClosed()
+    if (!sctp || dc.id === null || sctp.state !== 'established') this.#controllers.get(dc).markClosed()
     else sctp.resetStream(dc.id)
   }
 }

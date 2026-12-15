@@ -211,8 +211,9 @@ test('@dgram/srtp ROC rollover, out-of-order window, SRTCP (encrypted & E=0), an
       // Replay of same SRTCP packet MUST be rejected
       assert.equal(receiver.unprotect(srtcp), null)
     }
-    assert.ok(receiver._rxRtpState.size <= 4)
-    assert.ok(receiver._rxRtcpState.size <= 4)
+    assert.ok(receiver.trackedSsrcCount <= 4)
+    receiver[Symbol.dispose]()
+    assert.equal(receiver.trackedSsrcCount, 0)
 
     assert.throws(() => sender.protectRtp(null), /TypeError/)
     assert.throws(() => sender.protectRtp(new Uint8Array(4)), /TypeError/)
@@ -323,15 +324,21 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
 
   assert.throws(() => pcPublisher.sendRtp({ sequenceNumber: 1 }), /InvalidStateError/)
   assert.throws(() => pcPublisher.sendRtcp(new Uint8Array([0x80, 200, 0, 1, 0, 0, 0, 1])), /InvalidStateError/)
-  // Early pre-DTLS RTP packet on transport is safely buffered and dropped if unauthenticated once SRTP starts
-  pcBridgeIn._transport._onPayloadPacket(new Uint8Array([0x80, 111, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), { address: '10.50.0.1', port: 48001 })
 
-  const connectPair = async (a, b) => {
+  const connectPair = async (a, b, earlyRtpDstIp = null) => {
     const dc = a.createDataChannel('ctrl')
     const openPromise = new Promise((resolve) => { dc.onopen = resolve })
     const offer = await a.createOffer()
     await a.setLocalDescription(offer)
     await b.setRemoteDescription(offer)
+    if (earlyRtpDstIp) {
+      // Early pre-DTLS RTP packet on bound UDP socket is buffered and dropped if unauthenticated once SRTP starts
+      for (const [ep, sock] of bus.entries()) {
+        if (ep.startsWith(earlyRtpDstIp)) {
+          sock.emit('message', new Uint8Array([0x80, 111, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), { address: '10.50.0.1', port: 48001 })
+        }
+      }
+    }
     const answer = await b.createAnswer()
     await b.setLocalDescription(answer)
     await a.setRemoteDescription(answer)
@@ -339,7 +346,7 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
     return dc
   }
 
-  await connectPair(pcPublisher, pcBridgeIn)
+  await connectPair(pcPublisher, pcBridgeIn, '10.50.0.2:')
   await connectPair(pcBridgeOut, pcSubscriber)
   assert.ok(pcPublisher.srtp)
   assert.ok(pcBridgeIn.srtp)

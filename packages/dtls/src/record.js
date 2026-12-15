@@ -14,6 +14,20 @@ export const CONTENT_APPLICATION_DATA = 23
 const NONCE_SCRATCH = new Uint8Array(12)
 const AAD_SCRATCH = new Uint8Array(13)
 
+export const viewOf = (u8) => new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
+
+export function concatBytes (parts) {
+  let total = 0
+  for (const p of parts) total += p.byteLength
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
+}
+
 export function writeUint48BE (buf, value, offset) {
   const big = BigInt(value)
   buf[offset] = Number((big >> 40n) & 0xffn)
