@@ -14,7 +14,10 @@ import {
   HS_SERVER_HELLO_DONE,
   HS_SERVER_KEY_EXCHANGE,
   HandshakeReassembler,
+  MAX_HANDSHAKE_LENGTH,
+  MAX_PENDING_HANDSHAKES,
   ReplayWindow,
+  buildDtlsAad,
   computeCertFingerprint,
   computeVerifyData,
   decodeAndVerifyServerKeyExchange,
@@ -26,6 +29,7 @@ import {
   deriveKeyBlock,
   deriveMasterSecret,
   encodeClientHello,
+  encodeHandshakeFragment,
   generateSelfSignedCertificate,
   openRecord,
   parseDtlsRecords,
@@ -35,6 +39,44 @@ import {
   sliceHandshakeMessage,
   verifyCertificateVerify
 } from '@dgram/dtls'
+
+function createFakeTimers (initialNow = 1000) {
+  let now = initialNow
+  let nextId = 1
+  const tasks = new Map()
+
+  return {
+    now: () => now,
+    setTimeout (fn, delayMs) {
+      const id = nextId++
+      tasks.set(id, { id, due: now + Math.max(0, delayMs), fn })
+      return { id, unref () {} }
+    },
+    clearTimeout (handle) {
+      if (handle && typeof handle.id === 'number') tasks.delete(handle.id)
+    },
+    advance (ms) {
+      const target = now + ms
+      while (true) {
+        let earliest = null
+        for (const task of tasks.values()) {
+          if (
+            task.due <= target &&
+            (!earliest || task.due < earliest.due || (task.due === earliest.due && task.id < earliest.id))
+          ) {
+            earliest = task
+          }
+        }
+        if (!earliest) break
+        tasks.delete(earliest.id)
+        now = earliest.due
+        earliest.fn()
+      }
+      now = target
+    },
+    pendingCount: () => tasks.size
+  }
+}
 
 test('@dgram/dtls generates valid ASN.1 DER X.509v3 P-256 certificate parsed by node:crypto', () => {
   const cert = generateSelfSignedCertificate()
@@ -46,7 +88,6 @@ test('@dgram/dtls generates valid ASN.1 DER X.509v3 P-256 certificate parsed by 
   assert.equal(x509.verify(cert.publicKey), true)
   assert.equal(computeCertFingerprint(cert.certDer), cert.fingerprint)
 
-  // Also test GeneralizedTime (>2050) and >128B commonName DER multi-byte length encoding
   const futureCert = generateSelfSignedCertificate({
     commonName: 'W'.repeat(140),
     notBefore: new Date('2051-01-01T00:00:00Z'),
@@ -56,7 +97,7 @@ test('@dgram/dtls generates valid ASN.1 DER X.509v3 P-256 certificate parsed by 
   assert.equal(futureX509.verify(futureCert.publicKey), true)
 })
 
-test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, AES-128-GCM record layer, and ReplayWindow', () => {
+test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, single-alloc AES-128-GCM record layer, and ReplayWindow', () => {
   const pms = crypto.randomBytes(32)
   const cr = crypto.randomBytes(32)
   const sr = crypto.randomBytes(32)
@@ -90,10 +131,11 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, AES-128-GCM record layer,
   assert.equal(kb.serverWriteIv.length, 4)
   assert.equal(computeVerifyData(ems, 'client', th).length, 12)
   assert.equal(computeVerifyData(ems, 'server', th).length, 12)
+  assert.equal(buildDtlsAad({ epoch: 1, sequenceNumber: 0n, contentType: CONTENT_APPLICATION_DATA, plaintextLength: 5 }).byteLength, 13)
 
   const rw = new ReplayWindow()
   assert.equal(rw.check(-1n), false)
-  const payload = Buffer.from('sctp-over-dtls-payload')
+  const payload = new Uint8Array(Buffer.from('sctp-over-dtls-payload'))
   const sealed0 = sealRecord({
     contentType: CONTENT_APPLICATION_DATA,
     epoch: 1,
@@ -102,19 +144,21 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, AES-128-GCM record layer,
     writeKey: kb.clientWriteKey,
     writeIv: kb.clientWriteIv
   })
+  assert.equal(sealed0 instanceof Uint8Array, true)
+  assert.equal(Buffer.isBuffer(sealed0), false)
+  assert.equal(sealed0.byteLength, 13 + 8 + payload.byteLength + 16)
+
   const recs0 = parseDtlsRecords(sealed0)
   assert.equal(recs0.length, 1)
   assert.deepEqual(
     openRecord({ record: recs0[0], readKey: kb.clientWriteKey, readIv: kb.clientWriteIv, replayWindow: rw }),
-    new Uint8Array(payload)
+    payload
   )
-  // Replay of seq 0 must be rejected
   assert.equal(
     openRecord({ record: recs0[0], readKey: kb.clientWriteKey, readIv: kb.clientWriteIv, replayWindow: rw }),
     null
   )
 
-  // Jump ahead > 64 sequence numbers and verify older window eviction + intermediate out-of-order mark
   const sealed100 = sealRecord({
     contentType: CONTENT_APPLICATION_DATA,
     epoch: 1,
@@ -145,8 +189,7 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, AES-128-GCM record layer,
   }))
   assert.equal(rw.check(20n), false)
 
-  // Tampered GCM tag must fail without marking replay window
-  const sealed101 = new Uint8Array(sealRecord({
+  const tampered101 = new Uint8Array(sealRecord({
     contentType: CONTENT_APPLICATION_DATA,
     epoch: 1,
     sequenceNumber: 101n,
@@ -154,7 +197,6 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, AES-128-GCM record layer,
     writeKey: kb.clientWriteKey,
     writeIv: kb.clientWriteIv
   }))
-  const tampered101 = new Uint8Array(sealed101)
   tampered101[tampered101.length - 1] ^= 0xff
   assert.equal(openRecord({
     record: parseDtlsRecords(tampered101)[0],
@@ -167,9 +209,8 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, AES-128-GCM record layer,
   assert.deepEqual(parseDtlsRecords(new Uint8Array([99, 0, 0])), [])
 })
 
-test('@dgram/dtls HandshakeReassembler handles multi-packet >1600B PQC ClientHello out-of-order & duplicates', () => {
+test('@dgram/dtls HandshakeReassembler handles >1600B PQC ClientHello and enforces 16 KiB / 16-message DoS caps', () => {
   const baseBody = encodeClientHello({ clientRandom: crypto.randomBytes(32) })
-  // Append simulated 1400-byte X25519MLKEM768 key_share extension into ClientHello extensions block
   const pqcExt = Buffer.alloc(4 + 1400)
   pqcExt.writeUInt16BE(0x0033, 0)
   pqcExt.writeUInt16BE(1400, 2)
@@ -186,10 +227,18 @@ test('@dgram/dtls HandshakeReassembler handles multi-packet >1600B PQC ClientHel
   assert.equal(fragments.length, 4)
 
   const reassembler = new HandshakeReassembler(0)
-  // Deliver reversed + duplicate fragment 2
   assert.deepEqual(reassembler.pushRecordPayload(fragments[3]), [])
   assert.deepEqual(reassembler.pushRecordPayload(fragments[2]), [])
   assert.deepEqual(reassembler.pushRecordPayload(fragments[2]), [])
+  // Conflicting msgType on existing pending messageSeq must be ignored
+  const conflictingFrag = encodeHandshakeFragment({
+    msgType: HS_SERVER_HELLO,
+    totalLength: bigBody.length,
+    messageSeq: 0,
+    fragmentOffset: 0,
+    chunk: new Uint8Array(16)
+  })
+  assert.deepEqual(reassembler.pushRecordPayload(conflictingFrag), [])
   assert.deepEqual(reassembler.pushRecordPayload(fragments[1]), [])
   const done = reassembler.pushRecordPayload(fragments[0])
   assert.equal(done.length, 1)
@@ -199,9 +248,34 @@ test('@dgram/dtls HandshakeReassembler handles multi-packet >1600B PQC ClientHel
   assert.ok(decoded)
   assert.equal(decoded.hasExtendedMasterSecret, true)
   assert.deepEqual(parseHandshakeFragments(new Uint8Array([1, 0, 10, 0, 0, 0, 0, 0, 0, 50])), [])
+
+  // DoS guard 1: totalLength > MAX_HANDSHAKE_LENGTH (16384) must not allocate
+  const dosReassembler = new HandshakeReassembler(0)
+  const oversizedFrag = encodeHandshakeFragment({
+    msgType: HS_CLIENT_HELLO,
+    totalLength: MAX_HANDSHAKE_LENGTH + 1,
+    messageSeq: 0,
+    fragmentOffset: 0,
+    chunk: new Uint8Array(32)
+  })
+  assert.deepEqual(dosReassembler.pushRecordPayload(oversizedFrag), [])
+  assert.equal(dosReassembler.pending.size, 0)
+
+  // DoS guard 2: flood of > MAX_PENDING_HANDSHAKES (16) out-of-order messageSeqs is capped at 16
+  for (let seq = 1; seq <= MAX_PENDING_HANDSHAKES + 8; seq++) {
+    const f = encodeHandshakeFragment({
+      msgType: HS_CERTIFICATE,
+      totalLength: 10,
+      messageSeq: seq,
+      fragmentOffset: 0,
+      chunk: new Uint8Array(5)
+    })
+    dosReassembler.pushRecordPayload(f)
+  }
+  assert.equal(dosReassembler.pending.size, MAX_PENDING_HANDSHAKES)
 })
 
-test('@dgram/dtls full Client <-> Server handshake under fragmentation and reversed flight ordering', async () => {
+test('@dgram/dtls full Client <-> Server handshake under fragmentation and reversed flight ordering', () => {
   const clientCert = generateSelfSignedCertificate()
   const serverCert = generateSelfSignedCertificate()
 
@@ -230,8 +304,8 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
   server.on('connect', () => { serverConnected = true })
 
   client.start()
+  const initialClientPkt = clientOut[0]
 
-  // Split compound datagrams into single DTLS records and reverse each flight to test epoch 0 / epoch 1 reordering!
   const splitRecords = (datagrams) => {
     const out = []
     for (const d of datagrams) {
@@ -259,6 +333,13 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
   assert.equal(clientConnected, true)
   assert.equal(serverConnected, true)
 
+  // Replay an old epoch-0 handshake record while connected to exercise DEFAULT_TIMERS.now() duplicate retransmit + debounce
+  server.handlePacket(initialClientPkt)
+  assert.ok(serverOut.length > 0)
+  serverOut.length = 0
+  server.handlePacket(initialClientPkt)
+  assert.equal(serverOut.length, 0)
+
   const serverMessages = []
   const clientMessages = []
   server.on('message', (m) => serverMessages.push(Buffer.from(m).toString('utf8')))
@@ -280,64 +361,68 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
   assert.equal(serverClosed, true)
 })
 
-test('@dgram/dtls recovers cleanly from dropped handshake packets via flight retransmission timer', async () => {
+test('@dgram/dtls recovers cleanly from dropped handshake packets via deterministic fake-timer flight retransmission', () => {
+  const clock = createFakeTimers()
   const clientCert = generateSelfSignedCertificate()
   const serverCert = generateSelfSignedCertificate()
 
   let dropClientCount = 0
   let dropServerCount = 0
+  const wireQueue = []
 
-  let client
-  let server
-
-  const connectedPromise = new Promise((resolve, reject) => {
-    let count = 0
-    const onDone = () => {
-      count++
-      if (count === 2) resolve()
+  const pumpWire = () => {
+    while (wireQueue.length > 0) {
+      const { target, pkt } = wireQueue.shift()
+      target.handlePacket(pkt)
     }
+  }
 
-    client = new DtlsSession({
-      role: 'client',
-      certificate: clientCert,
-      remoteFingerprint: serverCert.fingerprint,
-      retransmitTimeoutMs: 25,
-      sendPacket: (pkt) => {
-        // Drop initial ClientHello #1 AND first packet of Client Flight 5
-        dropClientCount++
-        if (dropClientCount === 1 || dropClientCount === 4) return
-        setImmediate(() => server.handlePacket(pkt))
-      }
-    })
-
-    server = new DtlsSession({
-      role: 'server',
-      certificate: serverCert,
-      remoteFingerprint: clientCert.fingerprint,
-      retransmitTimeoutMs: 25,
-      sendPacket: (pkt) => {
-        // Drop first HelloVerifyRequest AND first Server Flight 6 Finished
-        dropServerCount++
-        if (dropServerCount === 1 || dropServerCount === 4) return
-        setImmediate(() => client.handlePacket(pkt))
-      }
-    })
-
-    client.on('connect', onDone)
-    server.on('connect', onDone)
-    client.on('error', reject)
-    server.on('error', reject)
-    client.start()
+  let server = null
+  const client = new DtlsSession({
+    role: 'client',
+    certificate: clientCert,
+    remoteFingerprint: serverCert.fingerprint,
+    retransmitTimeoutMs: 400,
+    timers: clock,
+    sendPacket: (pkt) => {
+      // Drop initial ClientHello #1 AND first packet of Client Flight 5
+      dropClientCount++
+      if (dropClientCount === 1 || dropClientCount === 4) return
+      wireQueue.push({ target: server, pkt })
+    }
   })
 
-  await connectedPromise
+  server = new DtlsSession({
+    role: 'server',
+    certificate: serverCert,
+    remoteFingerprint: clientCert.fingerprint,
+    retransmitTimeoutMs: 400,
+    timers: clock,
+    sendPacket: (pkt) => {
+      // Drop first HelloVerifyRequest AND first Server Flight 6 Finished
+      dropServerCount++
+      if (dropServerCount === 1 || dropServerCount === 4) return
+      wireQueue.push({ target: client, pkt })
+    }
+  })
+
+  client.start()
+  pumpWire()
+  assert.notEqual(client.state, 'connected')
+
+  for (let step = 0; step < 10 && (client.state !== 'connected' || server.state !== 'connected'); step++) {
+    clock.advance(400)
+    pumpWire()
+  }
+
   assert.equal(client.state, 'connected')
   assert.equal(server.state, 'connected')
+  assert.equal(clock.pendingCount(), 0)
   client.close()
   server.close()
 })
 
-test('@dgram/dtls rejects tampered remote SDP fingerprint, timeout exhaustion, and malformed codecs', async () => {
+test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout exhaustion, and malformed codecs', () => {
   const clientCert = generateSelfSignedCertificate()
   const serverCert = generateSelfSignedCertificate()
   const otherCert = generateSelfSignedCertificate()
@@ -349,7 +434,7 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, timeout exhaustion, a
   const client = new DtlsSession({
     role: 'client',
     certificate: clientCert,
-    remoteFingerprint: otherCert.fingerprint, // wrong expected fingerprint!
+    remoteFingerprint: otherCert.fingerprint,
     sendPacket: (pkt) => proxy.server.handlePacket(pkt)
   })
   const server = new DtlsSession({
@@ -373,18 +458,26 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, timeout exhaustion, a
   assert.match(clientErrors[0].message, /fingerprint mismatch/)
   assert.equal(serverErrors.length, 1)
 
-  // Verify maxRetransmits timeout failure when remote peer is blackholed
+  // Verify maxRetransmits exponential backoff timeout failure deterministically with fake clock (0ms wall sleep!)
+  const clock = createFakeTimers()
   const blackholeClient = new DtlsSession({
     role: 'client',
-    retransmitTimeoutMs: 10,
-    maxRetransmits: 1,
+    retransmitTimeoutMs: 400,
+    maxRetransmits: 2,
+    timers: clock,
     sendPacket: () => {}
   })
-  const timeoutErr = await new Promise((resolve) => {
-    blackholeClient.on('error', resolve)
-    blackholeClient.start()
-  })
+  let timeoutErr = null
+  blackholeClient.on('error', (err) => { timeoutErr = err })
+  blackholeClient.start()
+  clock.advance(400) // retry 1
+  assert.equal(timeoutErr, null)
+  clock.advance(800) // retry 2 (exponential backoff 400 * 2)
+  assert.equal(timeoutErr, null)
+  clock.advance(1600) // exceeds maxRetransmits=2 -> fails!
+  assert.ok(timeoutErr)
   assert.match(timeoutErr.message, /timed out/)
+  assert.equal(blackholeClient.state, 'failed')
 
   // Constructor & codec edge cases
   assert.throws(() => new DtlsSession({ role: 'invalid', sendPacket: () => {} }))
@@ -441,7 +534,7 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, timeout exhaustion, a
   badCertSrv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 1n, fragment: badCertMsg.unfragmentedBytes }))
   assert.equal(badCertSrv.state, 'failed')
 
-  // Client rejects unsupported ServerHello, missing ServerKeyExchange, or invalid ServerKeyExchange signature
+  // Client/Server rejects invalid message ordering and malformed handshake bodies
   for (const badMsg of [
     sliceHandshakeMessage({ msgType: HS_SERVER_HELLO, messageSeq: 0, body: new Uint8Array(40) }),
     sliceHandshakeMessage({ msgType: HS_SERVER_HELLO_DONE, messageSeq: 0, body: new Uint8Array(0) }),

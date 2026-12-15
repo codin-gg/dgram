@@ -1,14 +1,18 @@
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 
 export const DTLS_VERSION_1_2 = 0xfefd
 export const DTLS_VERSION_1_0 = 0xfeff
 export const DTLS_RECORD_HEADER_LENGTH = 13
+const GCM_EXPLICIT_NONCE_LENGTH = 8
+const GCM_TAG_LENGTH = 16
 
 export const CONTENT_CHANGE_CIPHER_SPEC = 20
 export const CONTENT_ALERT = 21
 export const CONTENT_HANDSHAKE = 22
 export const CONTENT_APPLICATION_DATA = 23
+
+const NONCE_SCRATCH = new Uint8Array(12)
+const AAD_SCRATCH = new Uint8Array(13)
 
 export function writeUint48BE (buf, value, offset) {
   const big = BigInt(value)
@@ -29,6 +33,15 @@ export function readUint48BE (buf, offset) {
     (BigInt(buf[offset + 4]) << 8n) |
     BigInt(buf[offset + 5])
   )
+}
+
+function writeUint16BE (buf, value, offset) {
+  buf[offset] = (value >>> 8) & 0xff
+  buf[offset + 1] = value & 0xff
+}
+
+function readUint16BE (buf, offset) {
+  return ((buf[offset] << 8) | buf[offset + 1]) >>> 0
 }
 
 export class ReplayWindow {
@@ -67,32 +80,31 @@ export class ReplayWindow {
 }
 
 export function serializePlaintextRecord ({ contentType, epoch = 0, sequenceNumber, fragment, version = DTLS_VERSION_1_2 }) {
-  const out = Buffer.alloc(DTLS_RECORD_HEADER_LENGTH + fragment.length)
+  const out = new Uint8Array(DTLS_RECORD_HEADER_LENGTH + fragment.byteLength)
   out[0] = contentType
-  out.writeUInt16BE(version, 1)
-  out.writeUInt16BE(epoch, 3)
+  writeUint16BE(out, version, 1)
+  writeUint16BE(out, epoch, 3)
   writeUint48BE(out, sequenceNumber, 5)
-  out.writeUInt16BE(fragment.length, 11)
+  writeUint16BE(out, fragment.byteLength, 11)
   out.set(fragment, DTLS_RECORD_HEADER_LENGTH)
-  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
+  return out
 }
 
 export function parseDtlsRecords (datagram) {
   const buf = datagram instanceof Uint8Array ? datagram : new Uint8Array(datagram)
-  const view = Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength)
   const records = []
   let offset = 0
 
-  while (offset + DTLS_RECORD_HEADER_LENGTH <= buf.length) {
+  while (offset + DTLS_RECORD_HEADER_LENGTH <= buf.byteLength) {
     const contentType = buf[offset]
     if (contentType < 20 || contentType > 23) break
-    const version = view.readUInt16BE(offset + 1)
+    const version = readUint16BE(buf, offset + 1)
     if (version !== DTLS_VERSION_1_2 && version !== DTLS_VERSION_1_0) break
-    const epoch = view.readUInt16BE(offset + 3)
+    const epoch = readUint16BE(buf, offset + 3)
     const sequenceNumber = readUint48BE(buf, offset + 5)
-    const length = view.readUInt16BE(offset + 11)
+    const length = readUint16BE(buf, offset + 11)
     const end = offset + DTLS_RECORD_HEADER_LENGTH + length
-    if (end > buf.length) break
+    if (end > buf.byteLength) break
 
     records.push({
       contentType,
@@ -107,72 +119,69 @@ export function parseDtlsRecords (datagram) {
   return records
 }
 
+function writeAadInto (target, epoch, sequenceNumber, contentType, version, plaintextLength) {
+  writeUint16BE(target, epoch, 0)
+  writeUint48BE(target, sequenceNumber, 2)
+  target[8] = contentType
+  writeUint16BE(target, version, 9)
+  writeUint16BE(target, plaintextLength, 11)
+  return target
+}
+
 export function buildDtlsAad ({ epoch, sequenceNumber, contentType, version = DTLS_VERSION_1_2, plaintextLength }) {
-  const aad = Buffer.alloc(13)
-  aad.writeUInt16BE(epoch, 0)
-  writeUint48BE(aad, sequenceNumber, 2)
-  aad[8] = contentType
-  aad.writeUInt16BE(version, 9)
-  aad.writeUInt16BE(plaintextLength, 11)
-  return aad
+  return writeAadInto(new Uint8Array(13), epoch, sequenceNumber, contentType, version, plaintextLength)
 }
 
 export function sealRecord ({ contentType, epoch, sequenceNumber, plaintext, writeKey, writeIv }) {
-  const explicitNonce = Buffer.alloc(8)
-  explicitNonce.writeUInt16BE(epoch, 0)
-  writeUint48BE(explicitNonce, sequenceNumber, 2)
+  const pt = plaintext instanceof Uint8Array ? plaintext : new Uint8Array(plaintext)
+  const fragmentLength = GCM_EXPLICIT_NONCE_LENGTH + pt.byteLength + GCM_TAG_LENGTH
+  const out = new Uint8Array(DTLS_RECORD_HEADER_LENGTH + fragmentLength)
 
-  const nonce = Buffer.concat([Buffer.from(writeIv), explicitNonce])
-  const aad = buildDtlsAad({
-    epoch,
-    sequenceNumber,
-    contentType,
-    version: DTLS_VERSION_1_2,
-    plaintextLength: plaintext.length
-  })
+  // Write 13-byte DTLS record header + copy epoch||seq into 8-byte explicit GCM nonce
+  out[0] = contentType
+  writeUint16BE(out, DTLS_VERSION_1_2, 1)
+  writeUint16BE(out, epoch, 3)
+  writeUint48BE(out, sequenceNumber, 5)
+  writeUint16BE(out, fragmentLength, 11)
+  out.copyWithin(DTLS_RECORD_HEADER_LENGTH, 3, 11)
 
-  const cipher = crypto.createCipheriv('aes-128-gcm', writeKey, nonce, { authTagLength: 16 })
-  cipher.setAAD(aad)
-  const enc1 = cipher.update(plaintext)
-  const enc2 = cipher.final()
+  NONCE_SCRATCH.set(writeIv, 0)
+  NONCE_SCRATCH.set(out.subarray(DTLS_RECORD_HEADER_LENGTH, DTLS_RECORD_HEADER_LENGTH + GCM_EXPLICIT_NONCE_LENGTH), 4)
+  writeAadInto(AAD_SCRATCH, epoch, sequenceNumber, contentType, DTLS_VERSION_1_2, pt.byteLength)
+
+  const cipher = crypto.createCipheriv('aes-128-gcm', writeKey, NONCE_SCRATCH, { authTagLength: GCM_TAG_LENGTH })
+  cipher.setAAD(AAD_SCRATCH)
+  const enc = cipher.update(pt)
+  cipher.final()
   const tag = cipher.getAuthTag()
 
-  const fragment = Buffer.concat([explicitNonce, enc1, enc2, tag])
-  return serializePlaintextRecord({
-    contentType,
-    epoch,
-    sequenceNumber,
-    fragment,
-    version: DTLS_VERSION_1_2
-  })
+  const ctOffset = DTLS_RECORD_HEADER_LENGTH + GCM_EXPLICIT_NONCE_LENGTH
+  out.set(enc, ctOffset)
+  out.set(tag, ctOffset + pt.byteLength)
+  return out
 }
 
 export function openRecord ({ record, readKey, readIv, replayWindow = null }) {
-  if (!record || record.fragment.length < 24) return null
+  if (!record || record.fragment.byteLength < GCM_EXPLICIT_NONCE_LENGTH + GCM_TAG_LENGTH) return null
   if (replayWindow && !replayWindow.check(record.sequenceNumber)) return null
 
-  const explicitNonce = record.fragment.subarray(0, 8)
-  const ciphertext = record.fragment.subarray(8, record.fragment.length - 16)
-  const tag = record.fragment.subarray(record.fragment.length - 16)
+  const frag = record.fragment
+  const explicitNonce = frag.subarray(0, GCM_EXPLICIT_NONCE_LENGTH)
+  const ciphertext = frag.subarray(GCM_EXPLICIT_NONCE_LENGTH, frag.byteLength - GCM_TAG_LENGTH)
+  const tag = frag.subarray(frag.byteLength - GCM_TAG_LENGTH)
 
-  const nonce = Buffer.concat([Buffer.from(readIv), Buffer.from(explicitNonce)])
-  const aad = buildDtlsAad({
-    epoch: record.epoch,
-    sequenceNumber: record.sequenceNumber,
-    contentType: record.contentType,
-    version: record.version,
-    plaintextLength: ciphertext.length
-  })
+  NONCE_SCRATCH.set(readIv, 0)
+  NONCE_SCRATCH.set(explicitNonce, 4)
+  writeAadInto(AAD_SCRATCH, record.epoch, record.sequenceNumber, record.contentType, record.version, ciphertext.byteLength)
 
   try {
-    const decipher = crypto.createDecipheriv('aes-128-gcm', readKey, nonce, { authTagLength: 16 })
-    decipher.setAAD(aad)
+    const decipher = crypto.createDecipheriv('aes-128-gcm', readKey, NONCE_SCRATCH, { authTagLength: GCM_TAG_LENGTH })
+    decipher.setAAD(AAD_SCRATCH)
     decipher.setAuthTag(tag)
-    const dec1 = decipher.update(ciphertext)
-    const dec2 = decipher.final()
+    const dec = decipher.update(ciphertext)
+    decipher.final()
     if (replayWindow) replayWindow.mark(record.sequenceNumber)
-    const out = Buffer.concat([dec1, dec2])
-    return new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
+    return new Uint8Array(dec.buffer, dec.byteOffset, dec.byteLength)
   } catch {
     return null
   }

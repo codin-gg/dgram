@@ -1,7 +1,7 @@
-import { Buffer } from 'node:buffer'
-
 export const DTLS_HANDSHAKE_HEADER_LENGTH = 12
 export const DEFAULT_MAX_FRAGMENT_BODY = 1000
+export const MAX_HANDSHAKE_LENGTH = 16384
+export const MAX_PENDING_HANDSHAKES = 16
 
 export function writeUint24BE (buf, val, offset) {
   buf[offset] = (val >>> 16) & 0xff
@@ -14,20 +14,21 @@ export function readUint24BE (buf, offset) {
 }
 
 export function encodeHandshakeFragment ({ msgType, totalLength, messageSeq, fragmentOffset, chunk }) {
-  const out = Buffer.alloc(DTLS_HANDSHAKE_HEADER_LENGTH + chunk.length)
+  const out = new Uint8Array(DTLS_HANDSHAKE_HEADER_LENGTH + chunk.byteLength)
   out[0] = msgType
   writeUint24BE(out, totalLength, 1)
-  out.writeUInt16BE(messageSeq, 4)
+  out[4] = (messageSeq >>> 8) & 0xff
+  out[5] = messageSeq & 0xff
   writeUint24BE(out, fragmentOffset, 6)
-  writeUint24BE(out, chunk.length, 9)
+  writeUint24BE(out, chunk.byteLength, 9)
   out.set(chunk, DTLS_HANDSHAKE_HEADER_LENGTH)
-  return new Uint8Array(out.buffer, out.byteOffset, out.byteLength)
+  return out
 }
 
 export function buildUnfragmentedHandshake ({ msgType, messageSeq, body }) {
   return encodeHandshakeFragment({
     msgType,
-    totalLength: body.length,
+    totalLength: body.byteLength,
     messageSeq,
     fragmentOffset: 0,
     chunk: body
@@ -36,18 +37,18 @@ export function buildUnfragmentedHandshake ({ msgType, messageSeq, body }) {
 
 export function sliceHandshakeMessage ({ msgType, messageSeq, body }, maxFragmentBody = DEFAULT_MAX_FRAGMENT_BODY) {
   const unfragmentedBytes = buildUnfragmentedHandshake({ msgType, messageSeq, body })
-  if (body.length <= maxFragmentBody) {
+  if (body.byteLength <= maxFragmentBody) {
     return { unfragmentedBytes, fragments: [unfragmentedBytes] }
   }
 
   const fragments = []
   let offset = 0
-  while (offset < body.length) {
-    const end = Math.min(offset + maxFragmentBody, body.length)
+  while (offset < body.byteLength) {
+    const end = Math.min(offset + maxFragmentBody, body.byteLength)
     fragments.push(
       encodeHandshakeFragment({
         msgType,
-        totalLength: body.length,
+        totalLength: body.byteLength,
         messageSeq,
         fragmentOffset: offset,
         chunk: body.subarray(offset, end)
@@ -63,7 +64,7 @@ export function parseHandshakeFragments (recordPayload) {
   const out = []
   let offset = 0
 
-  while (offset + DTLS_HANDSHAKE_HEADER_LENGTH <= recordPayload.length) {
+  while (offset + DTLS_HANDSHAKE_HEADER_LENGTH <= recordPayload.byteLength) {
     const msgType = recordPayload[offset]
     const totalLength = readUint24BE(recordPayload, offset + 1)
     const messageSeq = (recordPayload[offset + 4] << 8) | recordPayload[offset + 5]
@@ -72,7 +73,7 @@ export function parseHandshakeFragments (recordPayload) {
 
     const start = offset + DTLS_HANDSHAKE_HEADER_LENGTH
     const end = start + fragmentLength
-    if (end > recordPayload.length || fragmentOffset + fragmentLength > totalLength) {
+    if (end > recordPayload.byteLength || fragmentOffset + fragmentLength > totalLength) {
       break
     }
 
@@ -91,8 +92,14 @@ export function parseHandshakeFragments (recordPayload) {
 }
 
 export class HandshakeReassembler {
-  constructor (initialSeq = 0) {
+  constructor (initialSeq = 0, options = {}) {
+    const {
+      maxHandshakeLength = MAX_HANDSHAKE_LENGTH,
+      maxPendingMessages = MAX_PENDING_HANDSHAKES
+    } = options
     this.nextSeq = initialSeq
+    this.maxHandshakeLength = maxHandshakeLength
+    this.maxPendingMessages = maxPendingMessages
     this.pending = new Map()
   }
 
@@ -100,15 +107,17 @@ export class HandshakeReassembler {
     const rawFragments = parseHandshakeFragments(recordPayload)
     for (const frag of rawFragments) {
       if (frag.messageSeq < this.nextSeq) continue
+      if (frag.totalLength > this.maxHandshakeLength) continue
 
       let entry = this.pending.get(frag.messageSeq)
       if (!entry) {
+        if (this.pending.size >= this.maxPendingMessages) continue
         entry = {
           msgType: frag.msgType,
           totalLength: frag.totalLength,
           messageSeq: frag.messageSeq,
           epoch,
-          body: Buffer.alloc(frag.totalLength),
+          body: new Uint8Array(frag.totalLength),
           covered: new Uint8Array(frag.totalLength),
           coveredCount: 0
         }
@@ -133,16 +142,15 @@ export class HandshakeReassembler {
       this.pending.delete(this.nextSeq)
       this.nextSeq++
 
-      const body = new Uint8Array(entry.body.buffer, entry.body.byteOffset, entry.body.byteLength)
       ready.push({
         msgType: entry.msgType,
         messageSeq: entry.messageSeq,
         epoch: entry.epoch,
-        body,
+        body: entry.body,
         unfragmentedBytes: buildUnfragmentedHandshake({
           msgType: entry.msgType,
           messageSeq: entry.messageSeq,
-          body
+          body: entry.body
         })
       })
     }
