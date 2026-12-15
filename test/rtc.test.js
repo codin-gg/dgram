@@ -2,8 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import dgram from 'node:dgram'
+import { EventEmitter } from 'node:events'
 import { Buffer } from 'node:buffer'
-import { RTCDataChannel, RTCPeerConnection, classifyPacket } from '@dgram/rtc'
+import { DEFAULT_RTC_TIMERS, RTCDataChannel, RTCPeerConnection, classifyPacket } from '@dgram/rtc'
+import { generateSelfSignedCertificate } from '@dgram/dtls'
 import { parseSdp, serializeSdp } from '@dgram/sdp'
 
 test('@dgram/rtc RFC 7983 first-byte packet router classifies STUN, DTLS, and unknown', () => {
@@ -274,4 +276,153 @@ test('@dgram/rtc reverse setup (passive offer -> active answer) and validation e
   pcActive.close()
   assert.throws(() => pcPassive.createDataChannel('closed'), /InvalidStateError/)
   await assert.rejects(() => pcPassive.createOffer(), /InvalidStateError/)
+})
+
+test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, certificate), bind errors & failure paths', async (t) => {
+  assert.equal(typeof DEFAULT_RTC_TIMERS.now(), 'number')
+
+  // 1. Socket bind failure rejects createOffer cleanly with zero leaked handles
+  const failingPc = new RTCPeerConnection({
+    createSocket: () => {
+      const sock = new EventEmitter()
+      sock.close = () => {}
+      sock.bind = () => {
+        queueMicrotask(() => sock.emit('error', new Error('EACCES simulated bind error')))
+      }
+      return sock
+    }
+  })
+  t.after(() => failingPc.close())
+  await assert.rejects(() => failingPc.createOffer(), /EACCES simulated bind error/)
+
+  // 2. Full Node <-> Node WebRTC DataChannel exchange purely in memory (zero OS UDP sockets!)
+  const bus = new Map()
+  let nextVirtualPort = 40000
+  const queue = []
+  const pump = () => {
+    while (queue.length > 0) {
+      const { dstSock, bytes, rinfo } = queue.shift()
+      dstSock.emit('message', bytes, rinfo)
+    }
+  }
+
+  const createVirtualSocket = (virtualIp) => () => {
+    const sock = new EventEmitter()
+    let boundPort = 0
+    let isClosed = false
+    sock.bind = (_port, _addr, cb) => {
+      boundPort = ++nextVirtualPort
+      bus.set(`${virtualIp}:${boundPort}`, sock)
+      queueMicrotask(cb)
+    }
+    sock.address = () => ({ address: virtualIp, port: boundPort, family: 'IPv4' })
+    sock.send = (bytes, dstPort, dstAddr) => {
+      if (isClosed) return
+      const dstSock = bus.get(`${dstAddr}:${dstPort}`)
+      if (dstSock) {
+        queue.push({
+          dstSock,
+          bytes: new Uint8Array(bytes),
+          rinfo: { address: virtualIp, port: boundPort, family: 'IPv4' }
+        })
+      }
+    }
+    sock.close = () => {
+      isClosed = true
+      bus.delete(`${virtualIp}:${boundPort}`)
+    }
+    return sock
+  }
+
+  const fakeTimers = {
+    now: () => 1000,
+    setTimeout: () => ({ unref () {} }),
+    clearTimeout: () => {},
+    setInterval: () => ({ unref () {} }),
+    clearInterval: () => {}
+  }
+
+  const certA = generateSelfSignedCertificate()
+  const certB = generateSelfSignedCertificate()
+
+  const memA = new RTCPeerConnection({
+    certificate: certA,
+    createSocket: createVirtualSocket('10.10.0.1'),
+    discoverAddresses: () => ['10.10.0.1'],
+    timers: fakeTimers
+  })
+  const memB = new RTCPeerConnection({
+    certificate: certB,
+    createSocket: createVirtualSocket('10.10.0.2'),
+    discoverAddresses: () => ['10.10.0.2'],
+    timers: fakeTimers
+  })
+  t.after(() => {
+    memA.close()
+    memB.close()
+  })
+
+  const dcA = memA.createDataChannel('in-memory')
+  const pendingToClose = memA.createDataChannel('aborted-pending')
+  let memBReceived = null
+  memB.ondatachannel = (ev) => {
+    ev.channel.onmessage = (m) => { memBReceived = m.data }
+  }
+  dcA.onopen = () => dcA.send('pure-in-memory-webrtc')
+
+  // Also cover candidate-less setLocalDescription hydration path
+  const rawOffer = await memA.createOffer()
+  const parsedOffer = parseSdp(rawOffer.sdp)
+  const strippedLocalOffer = serializeSdp({
+    iceUfrag: parsedOffer.iceUfrag,
+    icePwd: parsedOffer.icePwd,
+    fingerprint: parsedOffer.fingerprint,
+    setup: 'actpass',
+    candidates: []
+  })
+  await memA.setLocalDescription({ type: 'offer', sdp: strippedLocalOffer })
+  assert.ok(memA.localDescription.sdp.includes('10.10.0.1'))
+
+  await memB.setRemoteDescription(memA.localDescription)
+  const memAnswer = await memB.createAnswer()
+  await memB.setLocalDescription(memAnswer)
+  await memA.setRemoteDescription(memAnswer)
+
+  pump()
+  assert.equal(memA.connectionState, 'connected')
+  assert.equal(memB.connectionState, 'connected')
+  assert.equal(memBReceived, 'pure-in-memory-webrtc')
+  assert.ok(pendingToClose)
+
+  // 3. Verify tampered remote SDP fingerprint transitions connectionState to 'failed'
+  const badCert = generateSelfSignedCertificate()
+  const badA = new RTCPeerConnection({
+    createSocket: createVirtualSocket('10.10.0.3'),
+    discoverAddresses: () => ['10.10.0.3'],
+    timers: fakeTimers
+  })
+  const badB = new RTCPeerConnection({
+    createSocket: createVirtualSocket('10.10.0.4'),
+    discoverAddresses: () => ['10.10.0.4'],
+    timers: fakeTimers
+  })
+  t.after(() => {
+    badA.close()
+    badB.close()
+  })
+  const badDc = badA.createDataChannel('fail-chan')
+  const dcErrors = []
+  badDc.onerror = (ev) => dcErrors.push(ev.error)
+
+  const o2 = await badA.createOffer()
+  await badA.setLocalDescription(o2)
+  await badB.setRemoteDescription(o2)
+  const a2 = await badB.createAnswer()
+  await badB.setLocalDescription(a2)
+  // Tamper answer fingerprint before giving it to badA
+  const tamperedSdp = a2.sdp.replace(/a=fingerprint:sha-256 [^\r\n]+/, `a=fingerprint:sha-256 ${badCert.fingerprint}`)
+  await badA.setRemoteDescription({ type: 'answer', sdp: tamperedSdp })
+  pump()
+  assert.equal(badA.connectionState, 'failed')
+  assert.equal(dcErrors.length, 1)
 })
