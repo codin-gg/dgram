@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import {
   DEFAULT_TURN_TIMERS,
@@ -195,7 +194,7 @@ test('@dgram/turn RFC 5769 Section 2.4 long-term credential HA1 MD5 & TURN messa
   const realm = 'example.org'
   const pass = 'TheMatrIX'
   const ha1 = deriveLongTermKey(user, realm, pass)
-  assert.equal(Buffer.from(ha1).toString('hex'), 'e8ca7ad59d5eb0518e312911d2dab2a9')
+  assert.equal(ha1.toHex(), 'e8ca7ad59d5eb0518e312911d2dab2a9')
 
   const rfc5769LtHex = (
     '00010060' +
@@ -206,7 +205,7 @@ test('@dgram/turn RFC 5769 Section 2.4 long-term credential HA1 MD5 & TURN messa
     '0014000b' + '6578616d706c652e6f726700' +
     '00080014' + 'f67024656dd64a3e02b8e0712e85c9a28ca89666'
   )
-  const decodedVec = decodeTurnMessage(Buffer.from(rfc5769LtHex, 'hex'), { integrityKey: ha1 })
+  const decodedVec = decodeTurnMessage(Uint8Array.fromHex(rfc5769LtHex), { integrityKey: ha1 })
   assert.ok(decodedVec)
   assert.equal(decodedVec.attributes.username, user)
   assert.equal(decodedVec.attributes.realm, 'example.org')
@@ -232,7 +231,7 @@ test('@dgram/turn RFC 5769 Section 2.4 long-term credential HA1 MD5 & TURN messa
       ],
       xorRelayedAddress: { address: '203.0.113.1', port: 49152 },
       xorMappedAddress: { address: '198.51.100.2', port: 51111 },
-      data: Buffer.from([1, 2, 3]),
+      data: new Uint8Array([1, 2, 3]),
       errorCode: { code: 438, reason: 'Stale Nonce' },
       software: '@dgram/turn'
     },
@@ -325,7 +324,7 @@ test('@dgram/turn TurnClient Allocate (401 + loss RTO), 438 Stale Nonce Refresh,
   assert.throws(() => new TurnClient({ server: 'turn:127.0.0.1:3478' }), /TypeError/)
 
   const outbox = []
-  const client = new TurnClient({
+  using client = new TurnClient({
     server: 'turn:203.0.113.10:3478?transport=udp',
     username: 'alice',
     credential: 's3cr3tPass',
@@ -437,7 +436,7 @@ test('@dgram/turn TurnClient virtual socket DI, error responses, timeouts, forge
   const server = createMockTurnServer({ clock })
 
   // 1. Virtual socket bind failure
-  const failBind = new TurnClient({
+  using failBind = new TurnClient({
     server: { address: '203.0.113.10', port: 3478 },
     username: 'alice',
     password: 's3cr3tPass',

@@ -315,9 +315,7 @@ export default function * codecsFuzzSuite () {
 
           // Strict DoS memory caps MUST hold after every adversarial push
           assert.ok(reassembler.pending.size <= MAX_PENDING_HANDSHAKES)
-          for (const entry of reassembler.pending.values()) {
-            assert.ok(entry.body.byteLength <= MAX_HANDSHAKE_LENGTH)
-          }
+          assert.ok(reassembler.pending.values().every((entry) => entry.body.byteLength <= MAX_HANDSHAKE_LENGTH))
         }
       }
     )
@@ -384,12 +382,12 @@ export default function * codecsFuzzSuite () {
       (seed) => `srtp aead/rtp/rtcp mutation batch seed=0x${seed.toString(16)}`,
       (seed) => {
         const rng = createPrng(seed)
-        const rxGcm = new SrtpSession({
+        using rxGcm = new SrtpSession({
           profile: SRTP_AEAD_AES_128_GCM,
           localMasterKey: SRTP_GCM_KEY,
           localMasterSalt: SRTP_GCM_SALT
         })
-        const rxCm = new SrtpSession({
+        using rxCm = new SrtpSession({
           profile: SRTP_AES128_CM_HMAC_SHA1_80,
           localMasterKey: SRTP_GCM_KEY,
           localMasterSalt: SRTP_CM_SALT

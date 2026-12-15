@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import {
   CONTENT_APPLICATION_DATA,
   CONTENT_HANDSHAKE,
@@ -44,6 +43,9 @@ import {
   sliceHandshakeMessage,
   verifyCertificateVerify
 } from '@dgram/dtls'
+
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 function createFakeTimers (initialNow = 1000) {
   let now = initialNow
@@ -103,10 +105,10 @@ test('@dgram/dtls generates valid ASN.1 DER X.509v3 P-256 certificate parsed by 
 })
 
 test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, single-alloc AES-128-GCM record layer, and ReplayWindow', () => {
-  const pms = crypto.randomBytes(32)
-  const cr = crypto.randomBytes(32)
-  const sr = crypto.randomBytes(32)
-  const th = crypto.randomBytes(32)
+  const pms = crypto.getRandomValues(new Uint8Array(32))
+  const cr = crypto.getRandomValues(new Uint8Array(32))
+  const sr = crypto.getRandomValues(new Uint8Array(32))
+  const th = crypto.getRandomValues(new Uint8Array(32))
 
   assert.throws(() => deriveMasterSecret(pms, {
     clientRandom: cr,
@@ -140,7 +142,7 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, single-alloc AES-128-GCM 
 
   const rw = new ReplayWindow()
   assert.equal(rw.check(-1n), false)
-  const payload = new Uint8Array(Buffer.from('sctp-over-dtls-payload'))
+  const payload = textEncoder.encode('sctp-over-dtls-payload')
   const sealed0 = sealRecord({
     contentType: CONTENT_APPLICATION_DATA,
     epoch: 1,
@@ -150,7 +152,7 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, single-alloc AES-128-GCM 
     writeIv: kb.clientWriteIv
   })
   assert.equal(sealed0 instanceof Uint8Array, true)
-  assert.equal(Buffer.isBuffer(sealed0), false)
+  assert.equal(sealed0.constructor, Uint8Array)
   assert.equal(sealed0.byteLength, 13 + 8 + payload.byteLength + 16)
 
   const recs0 = parseDtlsRecords(sealed0)
@@ -215,15 +217,17 @@ test('@dgram/dtls TLS 1.2 PRF, Extended Master Secret, single-alloc AES-128-GCM 
 })
 
 test('@dgram/dtls HandshakeReassembler handles >1600B PQC ClientHello and enforces 16 KiB / 16-message DoS caps', () => {
-  const baseBody = encodeClientHello({ clientRandom: crypto.randomBytes(32) })
-  const pqcExt = Buffer.alloc(4 + 1400)
-  pqcExt.writeUInt16BE(0x0033, 0)
-  pqcExt.writeUInt16BE(1400, 2)
-  const view = Buffer.from(baseBody)
+  const baseBody = encodeClientHello({ clientRandom: crypto.getRandomValues(new Uint8Array(32)) })
+  const pqcExt = new Uint8Array(4 + 1400)
+  const pqcDv = new DataView(pqcExt.buffer)
+  pqcDv.setUint16(0, 0x0033, false)
+  pqcDv.setUint16(2, 1400, false)
   const extLenOffset = 2 + 32 + 1 + 1 + 4 + 2
-  const oldExtLen = view.readUInt16BE(extLenOffset)
-  const bigBody = Buffer.concat([view, pqcExt])
-  bigBody.writeUInt16BE(oldExtLen + pqcExt.length, extLenOffset)
+  const oldExtLen = new DataView(baseBody.buffer, baseBody.byteOffset, baseBody.byteLength).getUint16(extLenOffset, false)
+  const bigBody = new Uint8Array(baseBody.byteLength + pqcExt.byteLength)
+  bigBody.set(baseBody, 0)
+  bigBody.set(pqcExt, baseBody.byteLength)
+  new DataView(bigBody.buffer).setUint16(extLenOffset, oldExtLen + pqcExt.byteLength, false)
 
   const { fragments } = sliceHandshakeMessage(
     { msgType: HS_CLIENT_HELLO, messageSeq: 0, body: bigBody },
@@ -287,7 +291,7 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
   const clientOut = []
   const serverOut = []
 
-  const client = new DtlsSession({
+  using client = new DtlsSession({
     role: 'client',
     certificate: clientCert,
     remoteFingerprint: serverCert.fingerprint,
@@ -295,7 +299,7 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
     sendPacket: (pkt) => clientOut.push(pkt)
   })
 
-  const server = new DtlsSession({
+  using server = new DtlsSession({
     role: 'server',
     certificate: serverCert,
     remoteFingerprint: clientCert.fingerprint,
@@ -347,13 +351,13 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
 
   const serverMessages = []
   const clientMessages = []
-  server.on('message', (m) => serverMessages.push(Buffer.from(m).toString('utf8')))
-  client.on('message', (m) => clientMessages.push(Buffer.from(m).toString('utf8')))
+  server.on('message', (m) => serverMessages.push(textDecoder.decode(m)))
+  client.on('message', (m) => clientMessages.push(textDecoder.decode(m)))
 
-  client.send(Buffer.from('ping from dtls client'))
+  client.send(textEncoder.encode('ping from dtls client'))
   while (clientOut.length > 0) server.handlePacket(clientOut.shift())
 
-  server.send(Buffer.from('pong from dtls server'))
+  server.send(textEncoder.encode('pong from dtls server'))
   while (serverOut.length > 0) client.handlePacket(serverOut.shift())
 
   assert.deepEqual(serverMessages, ['ping from dtls client'])
@@ -629,7 +633,7 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout ex
   const validCh = sliceHandshakeMessage({
     msgType: HS_CLIENT_HELLO,
     messageSeq: 0,
-    body: encodeClientHello({ clientRandom: crypto.randomBytes(32) })
+    body: encodeClientHello({ clientRandom: crypto.getRandomValues(new Uint8Array(32)) })
   })
   const badCertMsg = sliceHandshakeMessage({
     msgType: HS_CERTIFICATE,

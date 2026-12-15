@@ -357,7 +357,7 @@ test('@dgram/ice srflx + relay gathering, RFC 8445 487 Role Conflict resolution 
   net.mountTurnRelayServer('203.0.113.2', 3478)
 
   // Both agents mistakenly start as 'controlling' to force RFC 8445 Section 7.3.1.1 487 Role Conflict!
-  const agentA = new IceAgent({
+  using agentA = new IceAgent({
     role: 'controlling',
     tieBreaker: 900n,
     localUfrag: 'ufragAAA',
@@ -373,7 +373,7 @@ test('@dgram/ice srflx + relay gathering, RFC 8445 487 Role Conflict resolution 
     timers: clock
   })
 
-  const agentB = new IceAgent({
+  using agentB = new IceAgent({
     role: 'controlling',
     tieBreaker: 100n, // Lower tie-breaker -> must switch to 'controlled' on 487 Role Conflict!
     localUfrag: 'ufragBBB',
@@ -522,14 +522,14 @@ test('@dgram/rtc seamless full-ICE upgrade with iceServers relays DataChannel ov
     { urls: 'turn:203.0.113.2:3478?transport=udp', username: 'turnuser', credential: 'turnsecret' }
   ]
 
-  const pcA = new RTCPeerConnection({
+  using pcA = new RTCPeerConnection({
     iceServers,
     iceTransportPolicy: 'relay',
     createSocket: net.createSocketFactory('10.10.1.1'),
     discoverAddresses: () => ['10.10.1.1'],
     timers: clock
   })
-  const pcB = new RTCPeerConnection({
+  using pcB = new RTCPeerConnection({
     iceServers,
     iceTransportPolicy: 'relay',
     createSocket: net.createSocketFactory('10.20.2.2'),

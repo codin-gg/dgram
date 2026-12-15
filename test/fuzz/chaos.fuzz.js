@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { Buffer } from 'node:buffer'
 import { test, fuzz, wrap } from 'yieldx'
 import { DtlsSession, generateSelfSignedCertificate } from '@dgram/dtls'
 import { IceAgent, MAX_PENDING_ICE_CHECKS, computeFoundation, computeIcePriority } from '@dgram/ice'
@@ -15,6 +14,8 @@ import { createFakeClock, createPrng, makeSeeds } from './prng.js'
 
 const CLIENT_CERT = generateSelfSignedCertificate()
 const SERVER_CERT = generateSelfSignedCertificate()
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 function createChaosHarness (seed, clock) {
   const rng = createPrng(seed)
@@ -117,12 +118,12 @@ const withChaosContext = (tests) => wrap(
       registerTeardown (fn) {
         disposers.push(fn)
       },
-      _disposers: disposers
+      disposers
     }
   },
-  ({ clock, _disposers }) => {
-    for (let i = _disposers.length - 1; i >= 0; i--) {
-      _disposers[i]()
+  ({ clock, disposers }) => {
+    for (let i = disposers.length - 1; i >= 0; i--) {
+      disposers[i]()
     }
     assert.equal(clock.pendingCount(), 0, 'Expected zero leaked fake timers after lexical teardown')
   }
@@ -199,11 +200,11 @@ export default function * chaosFuzzSuite () {
 
           const serverInbox = []
           const clientInbox = []
-          server.on('message', (m) => serverInbox.push(Buffer.from(m).toString('utf8')))
-          client.on('message', (m) => clientInbox.push(Buffer.from(m).toString('utf8')))
+          server.on('message', (m) => serverInbox.push(textDecoder.decode(m)))
+          client.on('message', (m) => clientInbox.push(textDecoder.decode(m)))
 
-          client.send(Buffer.from(`c2s-${seed.toString(16)}`))
-          server.send(Buffer.from(`s2c-${seed.toString(16)}`))
+          client.send(textEncoder.encode(`c2s-${seed.toString(16)}`))
+          server.send(textEncoder.encode(`s2c-${seed.toString(16)}`))
           net.drainReady()
 
           assert.deepEqual(serverInbox, [`c2s-${seed.toString(16)}`])
@@ -478,10 +479,10 @@ export default function * chaosFuzzSuite () {
           net.setChaos(false)
           const inboxA = []
           const inboxB = []
-          agentA.on('data', (b) => inboxA.push(Buffer.from(b).toString('utf8')))
-          agentB.on('data', (b) => inboxB.push(Buffer.from(b).toString('utf8')))
-          agentA.sendToPeer(Buffer.from('ice-a2b'))
-          agentB.sendToPeer(Buffer.from('ice-b2a'))
+          agentA.on('data', (b) => inboxA.push(textDecoder.decode(b)))
+          agentB.on('data', (b) => inboxB.push(textDecoder.decode(b)))
+          agentA.sendToPeer(textEncoder.encode('ice-a2b'))
+          agentB.sendToPeer(textEncoder.encode('ice-b2a'))
           net.drainReady()
           assert.deepEqual(inboxB, ['ice-a2b'])
           assert.deepEqual(inboxA, ['ice-b2a'])

@@ -157,6 +157,9 @@ const MUTATION_TOKENS = [
   'a=candidate:bad tokens typ'
 ]
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
+const latin1Decoder = new TextDecoder('latin1')
+
 export function mutateText (rng, base) {
   const mode = rng.int(0, 4)
   if (mode === 0) {
@@ -173,9 +176,9 @@ export function mutateText (rng, base) {
     return base.slice(0, pos) + rng.pick(MUTATION_TOKENS) + base.slice(pos)
   }
   if (mode === 3) {
-    return Buffer.from(rng.bytes(rng.int(0, 256))).toString('utf8')
+    return utf8Decoder.decode(rng.bytes(rng.int(0, 256)))
   }
-  return 'v=0\r\n' + Buffer.from(rng.bytes(rng.int(0, 320))).toString('latin1')
+  return 'v=0\r\n' + latin1Decoder.decode(rng.bytes(rng.int(0, 320)))
 }
 
 export function createFakeClock (initialNow = 1000) {

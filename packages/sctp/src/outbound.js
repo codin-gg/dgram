@@ -217,10 +217,10 @@ export class SctpOutboundController {
         return
       }
       this.#rtxRetries++
-      const unacked = []
-      for (const entry of this.inFlight.values()) {
-        if (!entry.ackedByGap) unacked.push(entry.chunkBytes)
-      }
+      const unacked = this.inFlight.values()
+        .filter((entry) => !entry.ackedByGap)
+        .map((entry) => entry.chunkBytes)
+        .toArray()
       if (unacked.length > 0) this.sendChunksBatched(unacked)
       this.#armRtxTimer()
     }, delay)

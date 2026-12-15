@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import {
   DEFAULT_SRTP_TIMERS,
@@ -24,22 +23,36 @@ import { DtlsSession, exportDtlsSrtpKeys, exportKeyingMaterial, generateSelfSign
 import { RTCPeerConnection } from '@dgram/rtc'
 import { createFakeClock } from '../fuzz/prng.js'
 
+const textEncoder = new TextEncoder()
+
+function concatBytes (parts) {
+  let total = 0
+  for (const p of parts) total += p.byteLength
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const p of parts) {
+    out.set(p, off)
+    off += p.byteLength
+  }
+  return out
+}
+
 test('@dgram/srtp matches official IETF RFC 3711 Appendix B.3 KDF and RFC 7714 Section 16.1.1 AEAD-AES-128-GCM vectors', () => {
   // 1. Official RFC 3711 Appendix B.3 AES-128-CM Key Derivation Test Vector
-  const rfc3711Key = Buffer.from('E1F97A0D3E018BE0D64FA32C06DE4139', 'hex')
-  const rfc3711Salt = Buffer.from('0EC675AD498AFEEBB6960B3AABE6', 'hex')
+  const rfc3711Key = Uint8Array.fromHex('E1F97A0D3E018BE0D64FA32C06DE4139')
+  const rfc3711Salt = Uint8Array.fromHex('0EC675AD498AFEEBB6960B3AABE6')
   const derived3711 = deriveSrtpSessionKeys(SRTP_AES128_CM_HMAC_SHA1_80, rfc3711Key, rfc3711Salt)
 
-  assert.equal(Buffer.from(derived3711.srtpKey).toString('hex').toUpperCase(), 'C61E7A93744F39EE10734AFE3FF7A087')
-  assert.equal(Buffer.from(derived3711.srtpSalt).toString('hex').toUpperCase(), '30CBBC08863D8C85D49DB34A9AE1')
+  assert.equal(derived3711.srtpKey.toHex().toUpperCase(), 'C61E7A93744F39EE10734AFE3FF7A087')
+  assert.equal(derived3711.srtpSalt.toHex().toUpperCase(), '30CBBC08863D8C85D49DB34A9AE1')
   assert.equal(derived3711.srtpAuthKey.byteLength, 20)
 
   // 2. Official RFC 7714 Section 16.1.1 SRTP AEAD_AES_128_GCM Test Vector
-  const gcmKey = Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex')
-  const gcmSalt = Buffer.from('517569642070726f2071756f', 'hex')
-  const rtpHeader = Buffer.from('8040f17b8041f8d35501a0b2', 'hex')
-  const gallia = Buffer.from('Gallia est omnis divisa in partes tres', 'ascii')
-  const plainRtp = new Uint8Array(Buffer.concat([rtpHeader, gallia]))
+  const gcmKey = Uint8Array.fromHex('000102030405060708090a0b0c0d0e0f')
+  const gcmSalt = Uint8Array.fromHex('517569642070726f2071756f')
+  const rtpHeader = Uint8Array.fromHex('8040f17b8041f8d35501a0b2')
+  const gallia = textEncoder.encode('Gallia est omnis divisa in partes tres')
+  const plainRtp = concatBytes([rtpHeader, gallia])
 
   const expectedProtectedHex = (
     '8040f17b8041f8d35501a0b2' +
@@ -50,11 +63,11 @@ test('@dgram/srtp matches official IETF RFC 3711 Appendix B.3 KDF and RFC 7714 S
   )
 
   const sessionKeys = { srtpKey: gcmKey, srtpSalt: gcmSalt, srtcpKey: gcmKey, srtcpSalt: gcmSalt }
-  const tx = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localSessionKeys: sessionKeys, remoteSessionKeys: sessionKeys })
-  const rx = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localSessionKeys: sessionKeys, remoteSessionKeys: sessionKeys })
+  using tx = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localSessionKeys: sessionKeys, remoteSessionKeys: sessionKeys })
+  using rx = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localSessionKeys: sessionKeys, remoteSessionKeys: sessionKeys })
 
   const protectedPkt = tx.protectRtp(plainRtp)
-  assert.equal(Buffer.from(protectedPkt).toString('hex'), expectedProtectedHex)
+  assert.equal(protectedPkt.toHex(), expectedProtectedHex)
 
   const recovered = rx.unprotectRtp(protectedPkt)
   assert.deepEqual(recovered, plainRtp)
@@ -139,11 +152,11 @@ test('@dgram/srtp RTP/RTCP codecs, CSRC + header extensions, 48kHz Opus TOC insp
 
 test('@dgram/srtp ROC rollover, out-of-order window, SRTCP (encrypted & E=0), and SSRC cap across 0x0007 & 0x0001', () => {
   for (const profile of [SRTP_AEAD_AES_128_GCM, SRTP_AES128_CM_HMAC_SHA1_80]) {
-    const masterKey = crypto.randomBytes(16)
-    const masterSalt = crypto.randomBytes(profile === SRTP_AEAD_AES_128_GCM ? 12 : 14)
+    const masterKey = crypto.getRandomValues(new Uint8Array(16))
+    const masterSalt = crypto.getRandomValues(new Uint8Array(profile === SRTP_AEAD_AES_128_GCM ? 12 : 14))
     let fakeNow = 2000
 
-    const sender = new SrtpSession({
+    using sender = new SrtpSession({
       profile,
       localMasterKey: masterKey,
       localMasterSalt: masterSalt,
@@ -227,23 +240,25 @@ test('@dgram/srtp ROC rollover, out-of-order window, SRTCP (encrypted & E=0), an
   }
 
   // Also test auth-only E=0 SRTCP packet unprotection on both profiles
-  const gcmK = crypto.randomBytes(16)
-  const gcmS = crypto.randomBytes(12)
-  const gcmSess = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localMasterKey: gcmK, localMasterSalt: gcmS })
+  const gcmK = crypto.getRandomValues(new Uint8Array(16))
+  const gcmS = crypto.getRandomValues(new Uint8Array(12))
+  const gcmDerived = deriveSrtpSessionKeys(SRTP_AEAD_AES_128_GCM, gcmK, gcmS)
+  using gcmSess = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localMasterKey: gcmK, localMasterSalt: gcmS })
   const rtcpRaw = new Uint8Array([0x80, 201, 0, 1, 0x11, 0x22, 0x33, 0x44, 9, 9, 9, 9])
-  const idxBytes = Buffer.from([0x00, 0x00, 0x00, 0x07]) // E=0, index=7
-  const c = crypto.createCipheriv('aes-128-gcm', gcmSess.txKeys.srtcpKey, buildGcmRtcpIv(gcmSess.txKeys.srtcpSalt, 0x11223344, 7))
-  c.setAAD(Buffer.concat([Buffer.from(rtcpRaw), idxBytes]))
+  const idxBytes = new Uint8Array([0x00, 0x00, 0x00, 0x07]) // E=0, index=7
+  const c = crypto.createCipheriv('aes-128-gcm', gcmDerived.srtcpKey, buildGcmRtcpIv(gcmDerived.srtcpSalt, 0x11223344, 7))
+  c.setAAD(concatBytes([rtcpRaw, idxBytes]))
   c.final()
-  const e0Gcm = new Uint8Array(Buffer.concat([Buffer.from(rtcpRaw), c.getAuthTag(), idxBytes]))
+  const e0Gcm = concatBytes([rtcpRaw, new Uint8Array(c.getAuthTag()), idxBytes])
   assert.deepEqual(gcmSess.unprotectRtcp(e0Gcm), rtcpRaw)
 
-  const cmK = crypto.randomBytes(16)
-  const cmS = crypto.randomBytes(14)
-  const cmSess = new SrtpSession({ profile: SRTP_AES128_CM_HMAC_SHA1_80, localMasterKey: cmK, localMasterSalt: cmS })
-  const prefixCm = Buffer.concat([Buffer.from(rtcpRaw), idxBytes])
-  const tagCm = crypto.createHmac('sha1', cmSess.txKeys.srtcpAuthKey).update(prefixCm).digest().subarray(0, 10)
-  const e0Cm = new Uint8Array(Buffer.concat([prefixCm, tagCm]))
+  const cmK = crypto.getRandomValues(new Uint8Array(16))
+  const cmS = crypto.getRandomValues(new Uint8Array(14))
+  const cmDerived = deriveSrtpSessionKeys(SRTP_AES128_CM_HMAC_SHA1_80, cmK, cmS)
+  using cmSess = new SrtpSession({ profile: SRTP_AES128_CM_HMAC_SHA1_80, localMasterKey: cmK, localMasterSalt: cmS })
+  const prefixCm = concatBytes([rtcpRaw, idxBytes])
+  const tagCm = new Uint8Array(crypto.createHmac('sha1', cmDerived.srtcpAuthKey).update(prefixCm).digest().subarray(0, 10))
+  const e0Cm = concatBytes([prefixCm, tagCm])
   assert.deepEqual(cmSess.unprotectRtcp(e0Cm), rtcpRaw)
 })
 
@@ -275,8 +290,8 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
   assert.equal(s1.srtpProfile, SRTP_AEAD_AES_128_GCM)
   assert.equal(s2.srtpProfile, SRTP_AEAD_AES_128_GCM)
 
-  const ctx1 = s1.exportKeyingMaterial('EXPORTER-custom', 24, Buffer.from('ctx'))
-  const ctx2 = s2.exportKeyingMaterial('EXPORTER-custom', 24, Buffer.from('ctx'))
+  const ctx1 = s1.exportKeyingMaterial('EXPORTER-custom', 24, textEncoder.encode('ctx'))
+  const ctx2 = s2.exportKeyingMaterial('EXPORTER-custom', 24, textEncoder.encode('ctx'))
   assert.deepEqual(ctx1, ctx2)
 
   const k0001 = s1.exportSrtpKeys(SRTP_AES128_CM_HMAC_SHA1_80)
@@ -335,10 +350,9 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
     await b.setRemoteDescription(offer)
     if (earlyRtpDstIp) {
       // Early pre-DTLS RTP packet on bound UDP socket is buffered and dropped if unauthenticated once SRTP starts
-      for (const [ep, sock] of bus.entries()) {
-        if (ep.startsWith(earlyRtpDstIp)) {
-          sock.emit('message', new Uint8Array([0x80, 111, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), { address: '10.50.0.1', port: 48001 })
-        }
+      const match = bus.entries().find(([ep]) => ep.startsWith(earlyRtpDstIp))
+      if (match) {
+        match[1].emit('message', new Uint8Array([0x80, 111, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]), { address: '10.50.0.1', port: 48001 })
       }
     }
     const answer = await b.createAnswer()

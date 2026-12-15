@@ -25,24 +25,15 @@ export function ipv6ToBytes (ip) {
     throw new TypeError(`Invalid IPv6 address: ${ip}`)
   }
   const groups = [...left, ...Array(missing).fill('0'), ...right]
-  const out = new Uint8Array(16)
-  const dv = new DataView(out.buffer)
-  for (let i = 0; i < 8; i++) {
-    const val = parseInt(groups[i], 16)
-    if (Number.isNaN(val) || val < 0 || val > 0xffff) {
-      throw new TypeError(`Invalid IPv6 address: ${ip}`)
-    }
-    dv.setUint16(i * 2, val, false)
+  if (!groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) {
+    throw new TypeError(`Invalid IPv6 address: ${ip}`)
   }
-  return out
+  return Uint8Array.fromHex(groups.map((g) => g.padStart(4, '0')).join(''))
 }
 
 export function bytesToIpv6 (bytes) {
-  const parts = []
-  for (let i = 0; i < 16; i += 2) {
-    parts.push(((bytes[i] << 8) | bytes[i + 1]).toString(16))
-  }
-  return parts.join(':')
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  return u8.toHex().match(/.{4}/g).map((g) => g.replace(/^0+(?=.)/, '')).join(':')
 }
 
 export function encodeXorMappedAddress ({ address, port, family }, transactionId) {

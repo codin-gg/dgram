@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import dgram from 'node:dgram'
 import { EventEmitter } from 'node:events'
-import { Buffer } from 'node:buffer'
 import { DEFAULT_RTC_TIMERS, RTCDataChannel, RTCPeerConnection, classifyPacket } from '@dgram/rtc'
 import { generateSelfSignedCertificate } from '@dgram/dtls'
 import { parseSdp, serializeSdp } from '@dgram/sdp'
@@ -24,12 +23,8 @@ test('@dgram/rtc RFC 7983 first-byte packet router classifies STUN, DTLS, TURN C
 })
 
 test('@dgram/rtc Node <-> Node UDP loopback: multi-channel, 64 KiB, empty payloads, negotiated & post-connect channels', async (t) => {
-  const pcA = new RTCPeerConnection()
-  const pcB = new RTCPeerConnection()
-  t.after(() => {
-    pcA.close()
-    pcB.close()
-  })
+  using pcA = new RTCPeerConnection()
+  using pcB = new RTCPeerConnection()
 
   const stateLog = []
   pcA.onconnectionstatechange = () => stateLog.push(`A:${pcA.connectionState}`)
@@ -64,7 +59,7 @@ test('@dgram/rtc Node <-> Node UDP loopback: multi-channel, 64 KiB, empty payloa
   }
   assert.equal(typeof primaryA.onbufferedamountlow, 'function')
 
-  const bigPayload = crypto.randomBytes(65536)
+  const bigPayload = crypto.getRandomValues(new Uint8Array(65536))
   const bPrimaryReceived = []
   const aPrimaryReceived = []
   let negBMsg = null
@@ -162,7 +157,7 @@ test('@dgram/rtc Node <-> Node UDP loopback: multi-channel, 64 KiB, empty payloa
   t.after(() => {
     try { rogue.close() } catch {}
   })
-  rogue.send(Buffer.from([0x99, 0x01, 0x02]), parsedOffer.candidates[0].port, '127.0.0.1', () => {
+  rogue.send(new Uint8Array([0x99, 0x01, 0x02]), parsedOffer.candidates[0].port, '127.0.0.1', () => {
     try { rogue.close() } catch {}
   })
 
@@ -179,7 +174,7 @@ test('@dgram/rtc Node <-> Node UDP loopback: multi-channel, 64 KiB, empty payloa
   assert.ok(bPrimaryReceived[2] instanceof ArrayBuffer)
   assert.equal(bPrimaryReceived[2].byteLength, 0)
   assert.ok(bPrimaryReceived[3] instanceof ArrayBuffer)
-  assert.deepEqual(Buffer.from(bPrimaryReceived[3]), bigPayload)
+  assert.deepEqual(new Uint8Array(bPrimaryReceived[3]), bigPayload)
 
   assert.equal(aPrimaryReceived[0], 'reply-from-b')
   assert.deepEqual(aPrimaryReceived[1], new Uint8Array([1, 2, 3, 4]))
@@ -226,13 +221,9 @@ test('@dgram/rtc Node <-> Node UDP loopback: multi-channel, 64 KiB, empty payloa
   assert.equal(pcB.connectionState, 'closed')
 })
 
-test('@dgram/rtc reverse setup (passive offer -> active answer) and validation error guards', async (t) => {
-  const pcPassive = new RTCPeerConnection()
-  const pcActive = new RTCPeerConnection()
-  t.after(() => {
-    pcPassive.close()
-    pcActive.close()
-  })
+test('@dgram/rtc reverse setup (passive offer -> active answer) and validation error guards', async () => {
+  using pcPassive = new RTCPeerConnection()
+  using pcActive = new RTCPeerConnection()
 
   assert.throws(() => pcPassive.createDataChannel('bad', { maxPacketLifeTime: 10, maxRetransmits: 2 }))
   assert.throws(() => pcPassive.createDataChannel('bad-neg', { negotiated: true }))
@@ -282,11 +273,11 @@ test('@dgram/rtc reverse setup (passive offer -> active answer) and validation e
   await assert.rejects(() => pcPassive.createOffer(), /InvalidStateError/)
 })
 
-test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, certificate), bind errors & failure paths', async (t) => {
+test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, certificate), bind errors & failure paths', async () => {
   assert.equal(typeof DEFAULT_RTC_TIMERS.now(), 'number')
 
   // 1. Socket bind failure rejects createOffer cleanly with zero leaked handles
-  const failingPc = new RTCPeerConnection({
+  using failingPc = new RTCPeerConnection({
     createSocket: () => {
       const sock = new EventEmitter()
       sock.close = () => {}
@@ -296,7 +287,6 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
       return sock
     }
   })
-  t.after(() => failingPc.close())
   await assert.rejects(() => failingPc.createOffer(), /EACCES simulated bind error/)
 
   // 2. Full Node <-> Node WebRTC DataChannel exchange purely in memory (zero OS UDP sockets!)
@@ -349,21 +339,17 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
   const certA = generateSelfSignedCertificate()
   const certB = generateSelfSignedCertificate()
 
-  const memA = new RTCPeerConnection({
+  using memA = new RTCPeerConnection({
     certificate: certA,
     createSocket: createVirtualSocket('10.10.0.1'),
     discoverAddresses: () => ['10.10.0.1'],
     timers: fakeTimers
   })
-  const memB = new RTCPeerConnection({
+  using memB = new RTCPeerConnection({
     certificate: certB,
     createSocket: createVirtualSocket('10.10.0.2'),
     discoverAddresses: () => ['10.10.0.2'],
     timers: fakeTimers
-  })
-  t.after(() => {
-    memA.close()
-    memB.close()
   })
 
   const dcA = memA.createDataChannel('in-memory')
@@ -400,19 +386,15 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
 
   // 3. Verify tampered remote SDP fingerprint transitions connectionState to 'failed'
   const badCert = generateSelfSignedCertificate()
-  const badA = new RTCPeerConnection({
+  using badA = new RTCPeerConnection({
     createSocket: createVirtualSocket('10.10.0.3'),
     discoverAddresses: () => ['10.10.0.3'],
     timers: fakeTimers
   })
-  const badB = new RTCPeerConnection({
+  using badB = new RTCPeerConnection({
     createSocket: createVirtualSocket('10.10.0.4'),
     discoverAddresses: () => ['10.10.0.4'],
     timers: fakeTimers
-  })
-  t.after(() => {
-    badA.close()
-    badB.close()
   })
   const badDc = badA.createDataChannel('fail-chan')
   const dcErrors = []
@@ -460,12 +442,12 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
   assert.equal(deferredSocketClosed, true)
 
   // Early DTLS packet arriving on bound virtual socket before setLocalDescription(answer) is buffered and processed
-  const earlyA = new RTCPeerConnection({
+  using earlyA = new RTCPeerConnection({
     createSocket: createVirtualSocket('10.10.0.5'),
     discoverAddresses: () => ['10.10.0.5'],
     timers: fakeTimers
   })
-  const earlyB = new RTCPeerConnection({
+  using earlyB = new RTCPeerConnection({
     createSocket: createVirtualSocket('10.10.0.6'),
     discoverAddresses: () => ['10.10.0.6'],
     timers: fakeTimers
@@ -477,10 +459,9 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
   await earlyA.setLocalDescription(eo)
   await earlyB.setRemoteDescription(eo)
   // Inject a dummy DTLS-range byte packet onto earlyB's socket before earlyB calls setLocalDescription
-  for (const [ep, s] of bus.entries()) {
-    if (ep.startsWith('10.10.0.6:')) {
-      s.emit('message', new Uint8Array([22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), { address: '10.10.0.5', port: 50000 })
-    }
+  const earlyMatch = bus.entries().find(([ep]) => ep.startsWith('10.10.0.6:'))
+  if (earlyMatch) {
+    earlyMatch[1].emit('message', new Uint8Array([22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), { address: '10.10.0.5', port: 50000 })
   }
   const ea = await earlyB.createAnswer()
   await earlyA.setRemoteDescription(ea)

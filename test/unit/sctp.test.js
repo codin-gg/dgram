@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
-import { Buffer } from 'node:buffer'
 import {
   CHANNEL_TYPE_PARTIAL_RELIABLE_REXMIT_UNORDERED,
   CHANNEL_TYPE_PARTIAL_RELIABLE_TIMED,
@@ -42,6 +41,8 @@ import {
   wrapChunk
 } from '@dgram/sctp'
 
+const textEncoder = new TextEncoder()
+
 function createFakeTimers (initialNow = 1000) {
   let now = initialNow
   let nextId = 1
@@ -81,7 +82,7 @@ function createFakeTimers (initialNow = 1000) {
 }
 
 test('@dgram/sctp Castagnoli CRC32c, zero-copy crc32cSctp, and serial TSN math', () => {
-  assert.equal(crc32c(Buffer.from('123456789', 'ascii')), 0xe3069283)
+  assert.equal(crc32c(textEncoder.encode('123456789')), 0xe3069283)
   assert.equal(tsnLt(0xffffffff, 0), true)
   assert.equal(tsnLt(0, 0xffffffff), false)
   assert.equal(tsnLte(5, 5), true)
@@ -103,7 +104,7 @@ test('@dgram/sctp encodes and decodes packets, SACK gap/dup blocks, RE-CONFIG ch
     gapAckBlocks: [[2, 4], [7, 9]],
     dupTsns: [99, 100]
   })
-  const hb = wrapChunk(CHUNK_HEARTBEAT, 0, new Uint8Array(Buffer.from('ping-cookie')))
+  const hb = wrapChunk(CHUNK_HEARTBEAT, 0, textEncoder.encode('ping-cookie'))
   const unknown = wrapChunk(250, 0, new Uint8Array([1, 2, 3]))
   const reconfig = encodeOutgoingSsnResetChunk({
     reconfigRequestSeq: 10,
@@ -231,9 +232,10 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, progressive 64 KiB dr
   assert.throws(() => new SctpAssociation({}))
 
   // Exercise DEFAULT_SCTP_TIMERS synchronously (0ms sleep)
-  const defaultTimerAssoc = new SctpAssociation({ sendPacket: () => {} })
-  defaultTimerAssoc.start()
-  defaultTimerAssoc.close()
+  {
+    using defaultTimerAssoc = new SctpAssociation({ sendPacket: () => {} })
+    defaultTimerAssoc.start()
+  }
 
   const clock = createFakeTimers()
   const wireQueue = []
@@ -292,7 +294,7 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, progressive 64 KiB dr
   // Verify HEARTBEAT -> HEARTBEAT-ACK roundtrip
   serverAssoc.handlePacket(encodeSctpPacket({
     verificationTag: serverAssoc.localTag,
-    chunks: [wrapChunk(CHUNK_HEARTBEAT, 0, new Uint8Array(Buffer.from('hb-probe')))]
+    chunks: [wrapChunk(CHUNK_HEARTBEAT, 0, textEncoder.encode('hb-probe'))]
   }))
   assert.equal(
     decodeSctpPacket(wireQueue[wireQueue.length - 1].pkt).chunks.some((c) => c.type === CHUNK_HEARTBEAT_ACK),
@@ -301,7 +303,7 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, progressive 64 KiB dr
   pumpWire()
 
   // Exchange DCEP + empty string + empty binary + unordered message + 64 KiB binary
-  const big64k = crypto.randomBytes(65536)
+  const big64k = crypto.getRandomValues(new Uint8Array(65536))
   const serverReceived = []
   serverAssoc.on('message', (msg) => serverReceived.push(msg))
 
@@ -334,7 +336,7 @@ test('@dgram/sctp 4-way handshake, even/odd stream parity, progressive 64 KiB dr
   assert.equal(decodeDcepMessage(orderedMsgs[0].payload).label, 'primary')
   assert.equal(decodeUserPayload(orderedMsgs[1].ppid, orderedMsgs[1].payload), '')
   assert.deepEqual(decodeUserPayload(orderedMsgs[2].ppid, orderedMsgs[2].payload), new Uint8Array(0))
-  assert.deepEqual(Buffer.from(decodeUserPayload(orderedMsgs[3].ppid, orderedMsgs[3].payload)), big64k)
+  assert.deepEqual(decodeUserPayload(orderedMsgs[3].ppid, orderedMsgs[3].payload), big64k)
 
   const unorderedMsg = serverReceived.find((m) => m.streamId === 4)
   assert.equal(unorderedMsg.unordered, true)
@@ -463,14 +465,15 @@ test('@dgram/sctp deterministic fake-timer RTO recovery, deferred stream reset, 
   assert.deepEqual(resetsOnB, [0, 2])
 
   // Exercise Incoming SSN Reset Request (0x000e) + ABORT + data RTO timeout exhaustion
-  const incParam = Buffer.alloc(12)
-  incParam.writeUInt16BE(PARAM_INCOMING_SSN_RESET_REQ, 0)
-  incParam.writeUInt16BE(10, 2)
-  incParam.writeUInt32BE(peers.a.localInitialTsn, 4)
-  incParam.writeUInt16BE(1, 8)
+  const incParam = new Uint8Array(12)
+  const incDv = new DataView(incParam.buffer)
+  incDv.setUint16(0, PARAM_INCOMING_SSN_RESET_REQ, false)
+  incDv.setUint16(2, 10, false)
+  incDv.setUint32(4, peers.a.localInitialTsn, false)
+  incDv.setUint16(8, 1, false)
   peers.b.handlePacket(encodeSctpPacket({
     verificationTag: peers.b.localTag,
-    chunks: [wrapChunk(CHUNK_RECONFIG, 0, new Uint8Array(incParam))]
+    chunks: [wrapChunk(CHUNK_RECONFIG, 0, incParam)]
   }))
 
   let bClosed = false

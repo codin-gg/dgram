@@ -23,7 +23,9 @@ export function computeFoundation (type, baseAddress, serverAddress = '', protoc
     h ^= str.charCodeAt(i)
     h = Math.imul(h, 0x01000193) >>> 0
   }
-  return h.toString(16)
+  const b = new Uint8Array(4)
+  new DataView(b.buffer).setUint32(0, h, false)
+  return b.toHex()
 }
 
 export function parseStunServer (url) {
@@ -141,7 +143,7 @@ export function formChecklist (localCandidates, remoteCandidates, isControlling,
     }
   }
 
-  const sorted = [...byKey.values()].sort((a, b) => (b.priority > a.priority ? 1 : (b.priority < a.priority ? -1 : 0)))
+  const sorted = byKey.values().toArray().sort((a, b) => (b.priority > a.priority ? 1 : (b.priority < a.priority ? -1 : 0)))
   const capped = sorted.slice(0, maxPairs)
   const unfrozenFoundations = new Set()
   for (const p of capped) {

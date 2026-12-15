@@ -139,10 +139,9 @@ export class SctpReconfigController {
 
   flushPending () {
     if (this.#inFlightReq || this.pendingStreamResets.size === 0 || this.assoc.state !== 'established') return
-    const readyStreams = []
-    for (const sid of this.pendingStreamResets) {
-      if (!this.#ctx.hasQueuedForStream(sid)) readyStreams.push(sid)
-    }
+    const readyStreams = this.pendingStreamResets.values()
+      .filter((sid) => !this.#ctx.hasQueuedForStream(sid))
+      .toArray()
     if (readyStreams.length === 0) return
 
     for (const sid of readyStreams) this.pendingStreamResets.delete(sid)

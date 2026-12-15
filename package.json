@@ -5,7 +5,7 @@
   "license": "0BSD",
   "type": "module",
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=26.0.0"
   },
   "workspaces": [
     "packages/*"
@@ -14,7 +14,7 @@
     "lint": "eslint .",
     "test:unit": "node --test 'test/unit/*.test.js'",
     "test": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=90 --test-coverage-include='packages/*/src/**/*.js' 'test/unit/*.test.js'",
-    "test:fuzz": "yieldx test/fuzz/*.fuzz.js",
+    "test:fuzz": "yieldx test/fuzz",
     "test:browser": "node --test 'test/interop/*.interop.js'"
   },
   "devDependencies": {

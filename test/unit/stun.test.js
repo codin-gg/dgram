@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Buffer } from 'node:buffer'
 import {
   IceLiteAgent,
   MAX_PENDING_TX_IDS,
@@ -19,10 +18,13 @@ import {
   verifyMessageIntegrity
 } from '@dgram/stun'
 
+const textEncoder = new TextEncoder()
+
 test('@dgram/stun IEEE 802.3 CRC32 and STUN FINGERPRINT mask', () => {
-  const check = crc32(Buffer.from('123456789', 'ascii'))
+  const digits = textEncoder.encode('123456789')
+  const check = crc32(digits)
   assert.equal(check, 0xcbf43926)
-  assert.equal(stunFingerprint(Buffer.from('123456789', 'ascii')), (0xcbf43926 ^ 0x5354554e) >>> 0)
+  assert.equal(stunFingerprint(digits), (0xcbf43926 ^ 0x5354554e) >>> 0)
 })
 
 test('@dgram/stun matches official RFC 5769 Section 2.1 Binding Request vector', () => {
@@ -38,7 +40,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.1 Binding Request vector',
     '00080014' + '9aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2' +
     '80280004' + 'e57a3bcf'
   )
-  const wire = Buffer.from(rfc5769ReqHex, 'hex')
+  const wire = Uint8Array.fromHex(rfc5769ReqHex)
   const key = 'VOkJxbRl1RmTxUk/WvJxBt'
 
   const decoded = decodeStun(wire, { integrityKey: key })
@@ -65,7 +67,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.2 IPv4 & Section 2.3 IPv6 
     '00080014' + '2b91f599fd9e90c38c7489f92af9ba53f06be7d7' +
     '80280004' + 'c07d4c96'
   )
-  const v4 = decodeStun(Buffer.from(rfc5769V4Hex, 'hex'), { integrityKey: key })
+  const v4 = decodeStun(Uint8Array.fromHex(rfc5769V4Hex), { integrityKey: key })
   assert.ok(v4)
   assert.equal(v4.type, STUN_BINDING_RESPONSE)
   assert.deepEqual(v4.attributes.xorMappedAddress, {
@@ -86,7 +88,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.2 IPv4 & Section 2.3 IPv6 
     '00080014' + 'a382954e4be67bf11784c97c8292c275bfe3ed41' +
     '80280004' + 'c8fb0b4c'
   )
-  const v6 = decodeStun(Buffer.from(rfc5769V6Hex, 'hex'), { integrityKey: key })
+  const v6 = decodeStun(Uint8Array.fromHex(rfc5769V6Hex), { integrityKey: key })
   assert.ok(v6)
   assert.deepEqual(v6.attributes.xorMappedAddress, {
     family: 'IPv6',
@@ -98,7 +100,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.2 IPv4 & Section 2.3 IPv6 
 })
 
 test('@dgram/stun roundtrips all STUN attributes including IPv6, ERROR-CODE, and optional flags', () => {
-  const txId = Buffer.from('00112233445566778899aabb', 'hex')
+  const txId = Uint8Array.fromHex('00112233445566778899aabb')
   const pkt = encodeStun({
     type: STUN_BINDING_REQUEST,
     transactionId: txId,
@@ -159,7 +161,7 @@ test('@dgram/stun rejects malformed packets and invalid addresses', () => {
 
 test('@dgram/stun IceLiteAgent validates credentials, latches peer, and answers consent pings', () => {
   const selected = []
-  const serverIce = new IceLiteAgent({
+  using serverIce = new IceLiteAgent({
     localUfrag: 'srvUfrag',
     localPwd: 'srvPassword1234567890123',
     onPeerSelected: (peer) => selected.push(peer)
@@ -258,8 +260,8 @@ test('@dgram/stun IceLiteAgent validates credentials, latches peer, and answers 
 test('@dgram/stun IceLiteAgent active Binding Request <-> Response handshake (Node <-> Node)', () => {
   assert.throws(() => new IceLiteAgent({}))
 
-  const a = new IceLiteAgent({ localUfrag: 'ufragAAA', localPwd: 'pwdAAAAAAAAAAAAAAAAAAAAA' })
-  const b = new IceLiteAgent({
+  using a = new IceLiteAgent({ localUfrag: 'ufragAAA', localPwd: 'pwdAAAAAAAAAAAAAAAAAAAAA' })
+  using b = new IceLiteAgent({
     localUfrag: 'ufragBBB',
     localPwd: 'pwdBBBBBBBBBBBBBBBBBBBBB',
     remoteUfrag: 'ufragAAA',
