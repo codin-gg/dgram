@@ -425,7 +425,6 @@ async function runBrowserHandshake (mode) {
         resolveBrowserReport(report)
         return
       }
-
       res.writeHead(404)
       res.end()
     } catch (err) {
@@ -475,7 +474,6 @@ async function runBrowserHandshake (mode) {
       mode === 'browser-offers' ? browserReport.primaryId % 2 : 1 - (nodePrimaryId % 2),
       'DTLS Client (even) and DTLS Server (odd) must allocate opposite SCTP stream parities'
     )
-
 
     assert.deepEqual(nodeReceived, [
       { kind: 'string', len: 24, val: 'hello from real chromium' },
