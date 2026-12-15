@@ -44,6 +44,16 @@ import {
   wrapChunk
 } from '@dgram/sctp'
 import { classifyPacket } from '@dgram/rtc'
+import {
+  TURN_ALLOCATE_RESPONSE,
+  TURN_CHANNEL_MIN,
+  decodeChannelData,
+  decodeTurnMessage,
+  deriveLongTermKey,
+  encodeChannelData,
+  encodeTurnMessage,
+  isChannelData
+} from '@dgram/turn'
 import { createPrng, makeSeeds, mutateBuffer, mutateText } from './prng.js'
 
 const CERT = generateSelfSignedCertificate()
@@ -151,6 +161,22 @@ const DCEP_CORPUS = [
   encodeDataChannelOpen({ label: 'primary', protocol: 'json', ordered: true, maxPacketLifeTime: 250, priority: 512 }),
   encodeDataChannelOpen({ label: 'unord', protocol: '', ordered: false, maxRetransmits: 2 }),
   encodeDataChannelAck()
+]
+
+const TURN_KEY = deriveLongTermKey('fuzz-user', 'turn.codin.gg', 'fuzz-pass')
+const TURN_CORPUS = [
+  encodeChannelData(0x4000, new Uint8Array([1, 2, 3, 4, 5])),
+  encodeChannelData(0x7fff, new Uint8Array(64).fill(0xab), { pad: true }),
+  encodeTurnMessage({
+    type: TURN_ALLOCATE_RESPONSE,
+    attributes: {
+      xorRelayedAddress: { address: '203.0.113.7', port: 49152, family: 'IPv4' },
+      xorMappedAddress: { address: '198.51.100.4', port: 54321, family: 'IPv4' },
+      lifetime: 600
+    },
+    integrityKey: TURN_KEY,
+    fingerprint: true
+  })
 ]
 
 export default function * codecsFuzzSuite () {
@@ -281,6 +307,30 @@ export default function * codecsFuzzSuite () {
           const dcepBuf = mutateBuffer(rng, rng.pick(DCEP_CORPUS))
           const dcep = decodeDcepMessage(dcepBuf)
           assert.ok(dcep === null || typeof dcep.messageType === 'number')
+        }
+      }
+    )
+  })
+
+  yield test`@dgram/turn ChannelData (0x4000..0x7fff) & TURN TLV wire fuzzing`(function * () {
+    yield * fuzz(
+      makeSeeds(40, 0x70440001),
+      (seed) => `turn channeldata/tlv mutation batch seed=0x${seed.toString(16)}`,
+      (seed) => {
+        const rng = createPrng(seed)
+        for (let i = 0; i < 60; i++) {
+          const mutated = mutateBuffer(rng, rng.pick(TURN_CORPUS))
+          const cd = decodeChannelData(mutated)
+          if (cd !== null) {
+            assert.equal(isChannelData(mutated), true)
+            assert.ok(cd.channelNumber >= TURN_CHANNEL_MIN && cd.channelNumber <= 0x7fff)
+            assert.equal(cd.data.byteLength, cd.length)
+          } else {
+            assert.equal(isChannelData(mutated), false)
+          }
+
+          const turnMsg = decodeTurnMessage(mutated, { integrityKey: rng.bool() ? TURN_KEY : null })
+          assert.ok(turnMsg === null || typeof turnMsg.type === 'number')
         }
       }
     )

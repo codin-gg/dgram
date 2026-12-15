@@ -12,7 +12,7 @@
   ],
   "scripts": {
     "lint": "eslint .",
-    "test": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-include=\"packages/*/src/**/*.js\" test/sdp.test.js test/stun.test.js test/dtls.test.js test/sctp.test.js test/rtc.test.js",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-include=\"packages/*/src/**/*.js\" test/sdp.test.js test/stun.test.js test/turn.test.js test/dtls.test.js test/sctp.test.js test/rtc.test.js",
     "test:fuzz": "yieldx -m \"\\.fuzz\\.js$\" test/fuzz",
     "test:browser": "node --test test/browser.interop.v1.test.js test/browser.interop.v2.test.js"
   },

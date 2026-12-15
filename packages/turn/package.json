@@ -1,0 +1,25 @@
+{
+  "name": "@dgram/turn",
+  "version": "0.1.0",
+  "description": "Zero-dependency RFC 8656 TURN client and ChannelData codec",
+  "license": "0BSD",
+  "type": "module",
+  "files": [
+    "src"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codin-gg/dgram.git",
+    "directory": "packages/turn"
+  },
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*.js"
+  },
+  "dependencies": {
+    "@dgram/stun": "^0.1.0"
+  }
+}
