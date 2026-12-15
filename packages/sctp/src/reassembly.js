@@ -14,6 +14,10 @@ export function tsnAdd (a, delta) {
   return (a + delta) >>> 0
 }
 
+export function ssnLt (a, b) {
+  return (((a - b) & 0xffff) & 0x8000) !== 0
+}
+
 function concatPayloads (parts) {
   if (parts.length === 1) return parts[0].userData
   let total = 0
@@ -35,6 +39,7 @@ export class SctpReassembler {
     this.messageStarts = new Set()
     this.deliveredAboveCumAck = new Set()
     this.streamOrderedIn = new Map()
+    this.queuedOrderedCount = 0
   }
 
   initPeerTsn (peerInitialTsn) {
@@ -42,9 +47,13 @@ export class SctpReassembler {
     this.receivedChunks.clear()
     this.messageStarts.clear()
     this.deliveredAboveCumAck.clear()
+    this.streamOrderedIn.clear()
+    this.queuedOrderedCount = 0
   }
 
   resetInboundStream (streamId) {
+    const prev = this.streamOrderedIn.get(streamId)
+    if (prev) this.queuedOrderedCount -= prev.queue.size
     this.streamOrderedIn.set(streamId, { nextSsn: 0, queue: new Map() })
   }
 
@@ -55,15 +64,11 @@ export class SctpReassembler {
     if (this.receivedChunks.size >= this.maxReceiveChunks) {
       const expectedNext = tsnAdd(this.cumulativeTsnAck, 1)
       if (chunk.tsn !== expectedNext) return
-      // Evict one out-of-order gap chunk so cumulative TSN progress can never deadlock
-      let victimTsn = null
-      for (const tsn of this.receivedChunks.keys()) {
-        victimTsn = tsn
-      }
-      if (victimTsn !== null) {
-        this.receivedChunks.delete(victimTsn)
-        this.messageStarts.delete(victimTsn)
-      }
+      // Evict first out-of-order gap chunk in O(1) so cumulative TSN progress can never deadlock
+      const victimTsn = this.receivedChunks.keys().find((tsn) => !tsnLte(tsn, this.cumulativeTsnAck)) ??
+        this.receivedChunks.keys().next().value
+      this.receivedChunks.delete(victimTsn)
+      this.messageStarts.delete(victimTsn)
     }
 
     this.receivedChunks.set(chunk.tsn, chunk)
@@ -78,6 +83,16 @@ export class SctpReassembler {
         this.cumulativeTsnAck = next
       } else {
         break
+      }
+    }
+  }
+
+  #consumeParts (parts, ackAboveCum) {
+    this.messageStarts.delete(parts[0].tsn)
+    for (const p of parts) {
+      this.receivedChunks.delete(p.tsn)
+      if (ackAboveCum && !tsnLte(p.tsn, this.cumulativeTsnAck)) {
+        this.deliveredAboveCumAck.add(p.tsn)
       }
     }
   }
@@ -109,15 +124,9 @@ export class SctpReassembler {
       if (!complete) continue
 
       const payload = concatPayloads(parts)
-      this.messageStarts.delete(startTsn)
-      for (const p of parts) {
-        this.receivedChunks.delete(p.tsn)
-        if (!tsnLte(p.tsn, this.cumulativeTsnAck)) {
-          this.deliveredAboveCumAck.add(p.tsn)
-        }
-      }
 
       if (startChunk.unordered) {
+        this.#consumeParts(parts, true)
         ready.push({
           streamId: startChunk.streamId,
           ppid: startChunk.ppid,
@@ -130,17 +139,34 @@ export class SctpReassembler {
           st = { nextSsn: 0, queue: new Map() }
           this.streamOrderedIn.set(startChunk.streamId, st)
         }
-        st.queue.set(startChunk.streamSeq, {
+        const seq = startChunk.streamSeq & 0xffff
+        if (ssnLt(seq, st.nextSsn) || st.queue.has(seq)) {
+          this.#consumeParts(parts, true)
+          continue
+        }
+        if (seq !== st.nextSsn && this.queuedOrderedCount >= this.maxReceiveChunks) {
+          this.#consumeParts(parts, false)
+          continue
+        }
+        this.#consumeParts(parts, true)
+        const msg = {
           streamId: startChunk.streamId,
           ppid: startChunk.ppid,
           payload,
           unordered: false
-        })
-        while (st.queue.has(st.nextSsn)) {
-          const msg = st.queue.get(st.nextSsn)
-          st.queue.delete(st.nextSsn)
+        }
+        if (seq === st.nextSsn) {
           st.nextSsn = (st.nextSsn + 1) & 0xffff
           ready.push(msg)
+          while (st.queue.has(st.nextSsn)) {
+            ready.push(st.queue.get(st.nextSsn))
+            st.queue.delete(st.nextSsn)
+            this.queuedOrderedCount--
+            st.nextSsn = (st.nextSsn + 1) & 0xffff
+          }
+        } else {
+          st.queue.set(seq, msg)
+          this.queuedOrderedCount++
         }
       }
     }

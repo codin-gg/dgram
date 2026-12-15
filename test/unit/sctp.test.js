@@ -35,6 +35,7 @@ import {
   encodeSackChunk,
   encodeSctpPacket,
   encodeUserPayload,
+  ssnLt,
   tsnAdd,
   tsnLt,
   tsnLte,
@@ -167,6 +168,101 @@ test('@dgram/sctp O(1) SctpReassembler enforces maxReceiveChunks DoS cap without
   const ready = reassembler.drainReadyMessages()
   assert.equal(ready.length, 1)
   assert.deepEqual(ready[0].payload, new Uint8Array([0xaa]))
+
+  // Unterminated multi-chunk fragment flood (end=false across > maxReceiveChunks contiguous TSNs) stays bounded
+  const fragFlood = new SctpReassembler({ maxReceiveChunks: 3 })
+  fragFlood.initPeerTsn(500)
+  for (let tsn = 500; tsn < 506; tsn++) {
+    const c = decodeSctpPacket(encodeSctpPacket({
+      verificationTag: 1,
+      chunks: [encodeDataChunk({ tsn, streamId: 0, streamSeq: 0, ppid: PPID_BINARY, userData: new Uint8Array([1]), flags: tsn === 500 ? 0x02 : 0x00 })]
+    })).chunks[0]
+    fragFlood.pushDataChunk(c)
+  }
+  assert.equal(fragFlood.receivedChunks.size, 3)
+  assert.equal(fragFlood.cumulativeTsnAck, 505)
+})
+
+test('@dgram/sctp SctpReassembler caps ordered SSN-gap floods, drops stale/duplicate SSNs, and wraps SSN 65535 -> 0', () => {
+  assert.equal(ssnLt(65535, 0), true)
+  assert.equal(ssnLt(0, 65535), false)
+  assert.equal(ssnLt(10, 10), false)
+  assert.equal(ssnLt(9, 10), true)
+
+  const makeChunk = (tsn, streamId, streamSeq, byteVal) => decodeSctpPacket(encodeSctpPacket({
+    verificationTag: 1,
+    chunks: [encodeDataChunk({
+      tsn,
+      streamId,
+      streamSeq,
+      ppid: PPID_BINARY,
+      userData: new Uint8Array([byteVal & 0xff]),
+      flags: 0x03
+    })]
+  })).chunks[0]
+
+  // 1. Adversarial SSN-gap flood: contiguous TSNs 1000..1199 skipping SSN 0 across multiple streams
+  const reassembler = new SctpReassembler({ maxReceiveChunks: 6 })
+  reassembler.initPeerTsn(1000)
+  let tsn = 1000
+  for (let i = 1; i <= 100; i++) {
+    const sid = (i % 3) * 2
+    const ssn = Math.floor((i - 1) / 3) + 1
+    reassembler.pushDataChunk(makeChunk(tsn++, sid, ssn, i))
+    assert.deepEqual(reassembler.drainReadyMessages(), [])
+    assert.ok(reassembler.queuedOrderedCount <= 6)
+    assert.equal(reassembler.receivedChunks.size, 0)
+  }
+  assert.equal(reassembler.queuedOrderedCount, 6)
+
+  // Duplicate of already-queued SSN is ignored without increasing queuedOrderedCount
+  reassembler.pushDataChunk(makeChunk(tsn++, 2, 1, 0xee))
+  assert.deepEqual(reassembler.drainReadyMessages(), [])
+  assert.equal(reassembler.queuedOrderedCount, 6)
+
+  // Missing SSN 0 on stream 2 arrives even while queue is at maxReceiveChunks -> delivers SSN 0 and drains queued SSNs on stream 2!
+  reassembler.pushDataChunk(makeChunk(tsn++, 2, 0, 0x77))
+  const drainedStream2 = reassembler.drainReadyMessages()
+  assert.ok(drainedStream2.length >= 2)
+  assert.equal(drainedStream2[0].payload[0], 0x77)
+
+  // Stream reset on remaining flooded stream reclaims its queuedOrderedCount
+  reassembler.resetInboundStream(4)
+  reassembler.resetInboundStream(0)
+  assert.equal(reassembler.queuedOrderedCount, 0)
+
+  // 2. Modular 16-bit SSN 65535 -> 0 wraparound with out-of-order pre-arrival of SSN 0 & 1 and duplicate SSN drops
+  const wrapReassembler = new SctpReassembler({ maxReceiveChunks: 8 })
+  wrapReassembler.initPeerTsn(10)
+  // Fast-forward stream 0 nextSsn to 65534
+  wrapReassembler.streamOrderedIn.set(0, { nextSsn: 65534, queue: new Map() })
+
+  // Deliver SSN 65534 in order -> advances nextSsn to 65535
+  wrapReassembler.pushDataChunk(makeChunk(10, 0, 65534, 0xfe))
+  assert.equal(wrapReassembler.drainReadyMessages().length, 1)
+
+  // Stale duplicate SSN 65534 (ssnLt(65534, 65535) === true) MUST be dropped instead of queued!
+  wrapReassembler.pushDataChunk(makeChunk(11, 0, 65534, 0xfe))
+  assert.deepEqual(wrapReassembler.drainReadyMessages(), [])
+  assert.equal(wrapReassembler.queuedOrderedCount, 0)
+
+  // Out-of-order SSN 0 and SSN 1 arrive BEFORE SSN 65535 (across 16-bit wrap boundary!)
+  wrapReassembler.pushDataChunk(makeChunk(12, 0, 0, 0x00))
+  wrapReassembler.pushDataChunk(makeChunk(13, 0, 1, 0x01))
+  assert.deepEqual(wrapReassembler.drainReadyMessages(), [])
+  assert.equal(wrapReassembler.queuedOrderedCount, 2)
+
+  // Now SSN 65535 arrives -> delivers [65535, 0, 1] in exact order and advances nextSsn to 2!
+  wrapReassembler.pushDataChunk(makeChunk(14, 0, 65535, 0xff))
+  const wrappedMsgs = wrapReassembler.drainReadyMessages()
+  assert.deepEqual(wrappedMsgs.map((m) => m.payload[0]), [0xff, 0x00, 0x01])
+  assert.equal(wrapReassembler.queuedOrderedCount, 0)
+  assert.equal(wrapReassembler.streamOrderedIn.get(0).nextSsn, 2)
+
+  // Late duplicate of SSN 65535 after wraparound to nextSsn=2 (ssnLt(65535, 2) === true) MUST also be dropped!
+  wrapReassembler.pushDataChunk(makeChunk(15, 0, 65535, 0xff))
+  assert.deepEqual(wrapReassembler.drainReadyMessages(), [])
+  assert.equal(wrapReassembler.queuedOrderedCount, 0)
 })
 
 test('@dgram/sctp RFC 8832 DCEP and WebRTC PPID (50, 51, 53, 56, 57) payload mappings', () => {
