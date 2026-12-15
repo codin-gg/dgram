@@ -113,6 +113,7 @@ export class SctpAssociation extends EventEmitter {
   close () {
     if (this.state === 'closed') return
     this._outbound.clearAllTimers()
+    this._reconfig.clearTimer()
     if (this.state === 'established' && this.remoteTag !== 0) {
       const body = new Uint8Array(4)
       new DataView(body.buffer).setUint32(0, this.cumulativeTsnAck >>> 0, false)
@@ -157,7 +158,7 @@ export class SctpAssociation extends EventEmitter {
         })
         this._sendRawPacket(chunk.initiateTag, [initAck])
       } else if (chunk.type === CHUNK_INIT_ACK) {
-        if (pkt.verificationTag !== this.localTag || !chunk.stateCookie) continue
+        if (this.state !== 'cookie-wait' || pkt.verificationTag !== this.localTag || !chunk.stateCookie) continue
         this._latchPeerInit(chunk.initiateTag, chunk.initialTsn)
         this.state = 'cookie-echoed'
         this._outbound.sendHandshakeWithRetry(this.remoteTag, wrapChunk(CHUNK_COOKIE_ECHO, 0, chunk.stateCookie))
@@ -165,11 +166,17 @@ export class SctpAssociation extends EventEmitter {
         const parsedCookie = this._verifySignedCookie(chunk.cookie)
         if (!parsedCookie) continue
         this._outbound.clearHandshakeTimer()
-        this._latchPeerInit(parsedCookie.peerTag, parsedCookie.peerInitialTsn)
+        if (
+          this.state !== 'established' ||
+          this.remoteTag !== parsedCookie.peerTag ||
+          this.peerInitialTsn !== parsedCookie.peerInitialTsn
+        ) {
+          this._latchPeerInit(parsedCookie.peerTag, parsedCookie.peerInitialTsn)
+        }
         replyChunks.push(wrapChunk(CHUNK_COOKIE_ACK, 0, new Uint8Array(0)))
         this._enterEstablished()
       } else if (chunk.type === CHUNK_COOKIE_ACK) {
-        if (pkt.verificationTag !== this.localTag) continue
+        if (this.state !== 'cookie-echoed' || pkt.verificationTag !== this.localTag) continue
         this._outbound.clearHandshakeTimer()
         this._enterEstablished()
       } else if (chunk.type === CHUNK_HEARTBEAT) {
@@ -225,11 +232,14 @@ export class SctpAssociation extends EventEmitter {
   _closeImmediate () {
     if (this.state === 'closed') return
     this._outbound.clearAllTimers()
+    this._reconfig.clearTimer()
     this.state = 'closed'
     this.emit('close')
   }
 
   _failTimeout (message) {
+    this._outbound.clearAllTimers()
+    this._reconfig.clearTimer()
     this.state = 'closed'
     if (this.listenerCount('error') > 0) {
       this.emit('error', new Error(message))

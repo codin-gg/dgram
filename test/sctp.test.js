@@ -444,6 +444,24 @@ test('@dgram/sctp deterministic fake-timer RTO recovery, deferred stream reset, 
   assert.deepEqual(receivedByB, ['recovered-by-rto'])
   assert.deepEqual(resetsOnB, [0])
 
+  // Verify RE-CONFIG RTO retransmission when Outgoing SSN Reset Request is dropped once
+  let dropFirstReconfig = true
+  const origSendA = peers.a.sendPacket
+  peers.a.sendPacket = (pkt) => {
+    const dec = decodeSctpPacket(pkt)
+    if (dropFirstReconfig && dec.chunks.some((c) => c.type === CHUNK_RECONFIG)) {
+      dropFirstReconfig = false
+      return
+    }
+    origSendA(pkt)
+  }
+  peers.a.resetStream(2)
+  pump()
+  assert.deepEqual(resetsOnB, [0])
+  clock.advance(200)
+  pump()
+  assert.deepEqual(resetsOnB, [0, 2])
+
   // Exercise Incoming SSN Reset Request (0x000e) + ABORT + data RTO timeout exhaustion
   const incParam = Buffer.alloc(12)
   incParam.writeUInt16BE(PARAM_INCOMING_SSN_RESET_REQ, 0)

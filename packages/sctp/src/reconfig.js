@@ -41,10 +41,20 @@ export class SctpReconfigController {
     this.pendingIncomingResets = []
     this.localClosingStreams = new Set()
     this.pendingStreamResets = new Set()
+    this.inFlightReq = null
+    this.reconfigTimer = null
   }
 
   initPeerTsn (peerInitialTsn) {
     this.lastPeerReconfigReqSeq = tsnAdd(peerInitialTsn, -1)
+  }
+
+  clearTimer () {
+    if (this.reconfigTimer !== null) {
+      this.assoc.timers.clearTimeout(this.reconfigTimer)
+      this.reconfigTimer = null
+    }
+    this.inFlightReq = null
   }
 
   requestStreamReset (streamId) {
@@ -59,14 +69,22 @@ export class SctpReconfigController {
   handleChunk (chunk, replyChunks) {
     for (const param of chunk.params) {
       if (param.paramType === PARAM_OUTGOING_SSN_RESET_REQ) {
-        this.lastPeerReconfigReqSeq = param.reconfigRequestSeq
-        if (tsnLte(param.sendNextTsn, this.assoc.cumulativeTsnAck)) {
+        if (tsnLte(param.reconfigRequestSeq, this.lastPeerReconfigReqSeq)) {
+          replyChunks.push(
+            encodeReconfigResponseChunk({
+              reconfigResponseSeq: param.reconfigRequestSeq,
+              result: RECONFIG_SUCCESS_PERFORMED
+            })
+          )
+        } else if (tsnLte(param.sendNextTsn, this.assoc.cumulativeTsnAck)) {
           this._applyIncomingReset(param, replyChunks)
-        } else {
+        } else if (!this.pendingIncomingResets.some((r) => r.reconfigRequestSeq === param.reconfigRequestSeq)) {
           this.pendingIncomingResets.push(param)
         }
       } else if (param.paramType === PARAM_INCOMING_SSN_RESET_REQ) {
-        this.lastPeerReconfigReqSeq = param.reconfigRequestSeq
+        if (!tsnLte(param.reconfigRequestSeq, this.lastPeerReconfigReqSeq)) {
+          this.lastPeerReconfigReqSeq = param.reconfigRequestSeq
+        }
         replyChunks.push(
           encodeReconfigResponseChunk({
             reconfigResponseSeq: param.reconfigRequestSeq,
@@ -77,8 +95,12 @@ export class SctpReconfigController {
           this.requestStreamReset(sid)
         }
       } else if (param.paramType === PARAM_RECONFIG_RESPONSE) {
-        for (const sid of this.localClosingStreams) {
-          this.assoc._outbound.resetOutboundStream(sid)
+        if (this.inFlightReq && param.reconfigResponseSeq === this.inFlightReq.reqSeq) {
+          const streams = this.inFlightReq.streams
+          this.clearTimer()
+          for (const sid of streams) {
+            this.assoc._outbound.resetOutboundStream(sid)
+          }
         }
       }
     }
@@ -98,6 +120,7 @@ export class SctpReconfigController {
   }
 
   _applyIncomingReset (param, replyChunks) {
+    this.lastPeerReconfigReqSeq = param.reconfigRequestSeq
     replyChunks.push(
       encodeReconfigResponseChunk({
         reconfigResponseSeq: param.reconfigRequestSeq,
@@ -112,7 +135,7 @@ export class SctpReconfigController {
   }
 
   flushPending () {
-    if (this.pendingStreamResets.size === 0 || this.assoc.state !== 'established') return
+    if (this.inFlightReq || this.pendingStreamResets.size === 0 || this.assoc.state !== 'established') return
     const readyStreams = []
     for (const sid of this.pendingStreamResets) {
       if (!this.assoc._outbound.hasQueuedForStream(sid)) readyStreams.push(sid)
@@ -130,6 +153,28 @@ export class SctpReconfigController {
       sendNextTsn: lastAssignedTsn,
       streams: readyStreams
     })
+    this.inFlightReq = { reqSeq, chunk: reconfigChunk, streams: readyStreams, retries: 0 }
     this.assoc._sendChunks([reconfigChunk])
+    this._armTimer()
+  }
+
+  _armTimer () {
+    if (this.reconfigTimer !== null) {
+      this.assoc.timers.clearTimeout(this.reconfigTimer)
+      this.reconfigTimer = null
+    }
+    const delay = this.assoc.rtoMs * Math.min(8, 1 << this.inFlightReq.retries)
+    this.reconfigTimer = this.assoc.timers.setTimeout(() => {
+      if (this.assoc.state !== 'established' || !this.inFlightReq) return
+      if (this.inFlightReq.retries >= this.assoc.maxRetransmits) {
+        this.clearTimer()
+        this.assoc._failTimeout('SCTP stream reconfiguration timed out')
+        return
+      }
+      this.inFlightReq.retries++
+      this.assoc._sendChunks([this.inFlightReq.chunk])
+      this._armTimer()
+    }, delay)
+    this.reconfigTimer?.unref?.()
   }
 }
