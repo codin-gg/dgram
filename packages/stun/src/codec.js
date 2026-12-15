@@ -1,8 +1,12 @@
 import crypto from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import { stunFingerprint } from './crc32.js'
+import {
+  STUN_MAGIC_COOKIE,
+  decodeXorMappedAddress,
+  encodeXorMappedAddress
+} from './address.js'
 
-export const STUN_MAGIC_COOKIE = 0x2112a442
 export const STUN_HEADER_LENGTH = 20
 
 export const STUN_BINDING_REQUEST = 0x0001
@@ -21,7 +25,6 @@ export const ATTR_FINGERPRINT = 0x8028
 export const ATTR_ICE_CONTROLLED = 0x8029
 export const ATTR_ICE_CONTROLLING = 0x802a
 
-const COOKIE_BYTES = new Uint8Array([0x21, 0x12, 0xa4, 0x42])
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
 
@@ -36,104 +39,6 @@ function encodeTlv (type, valueBytes) {
   out.writeUInt16BE(valueBytes.length, 2)
   out.set(valueBytes, 4)
   return out
-}
-
-export function ipv4ToBytes (ip) {
-  const parts = ip.split('.')
-  if (parts.length !== 4) throw new TypeError(`Invalid IPv4 address: ${ip}`)
-  const out = new Uint8Array(4)
-  for (let i = 0; i < 4; i++) {
-    const n = Number(parts[i])
-    if (!Number.isInteger(n) || n < 0 || n > 255) {
-      throw new TypeError(`Invalid IPv4 address: ${ip}`)
-    }
-    out[i] = n
-  }
-  return out
-}
-
-export function ipv6ToBytes (ip) {
-  const halves = ip.split('::')
-  if (halves.length > 2) throw new TypeError(`Invalid IPv6 address: ${ip}`)
-  const left = halves[0] ? halves[0].split(':') : []
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : []
-  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0
-  if ((halves.length === 1 && left.length !== 8) || missing < 0) {
-    throw new TypeError(`Invalid IPv6 address: ${ip}`)
-  }
-  const groups = [...left, ...Array(missing).fill('0'), ...right]
-  const out = Buffer.alloc(16)
-  for (let i = 0; i < 8; i++) {
-    const val = parseInt(groups[i], 16)
-    if (Number.isNaN(val) || val < 0 || val > 0xffff) {
-      throw new TypeError(`Invalid IPv6 address: ${ip}`)
-    }
-    out.writeUInt16BE(val, i * 2)
-  }
-  return new Uint8Array(out)
-}
-
-export function bytesToIpv6 (bytes) {
-  const parts = []
-  for (let i = 0; i < 16; i += 2) {
-    parts.push(((bytes[i] << 8) | bytes[i + 1]).toString(16))
-  }
-  return parts.join(':')
-}
-
-export function encodeXorMappedAddress ({ address, port, family }, transactionId) {
-  const isV6 = family === 'IPv6' || address.includes(':')
-  const xport = (port ^ (STUN_MAGIC_COOKIE >>> 16)) & 0xffff
-
-  if (!isV6) {
-    const ipBytes = ipv4ToBytes(address)
-    const val = Buffer.alloc(8)
-    val[0] = 0x00
-    val[1] = 0x01
-    val.writeUInt16BE(xport, 2)
-    for (let i = 0; i < 4; i++) {
-      val[4 + i] = ipBytes[i] ^ COOKIE_BYTES[i]
-    }
-    return val
-  }
-
-  const ipBytes = ipv6ToBytes(address)
-  const val = Buffer.alloc(20)
-  val[0] = 0x00
-  val[1] = 0x02
-  val.writeUInt16BE(xport, 2)
-  for (let i = 0; i < 4; i++) {
-    val[4 + i] = ipBytes[i] ^ COOKIE_BYTES[i]
-  }
-  for (let i = 0; i < 12; i++) {
-    val[8 + i] = ipBytes[4 + i] ^ transactionId[i]
-  }
-  return val
-}
-
-export function decodeXorMappedAddress (val, transactionId) {
-  if (val.length < 4) return null
-  const familyByte = val[1]
-  const port = (((val[2] << 8) | val[3]) ^ (STUN_MAGIC_COOKIE >>> 16)) & 0xffff
-
-  if (familyByte === 0x01 && val.length >= 8) {
-    const octets = [
-      val[4] ^ COOKIE_BYTES[0],
-      val[5] ^ COOKIE_BYTES[1],
-      val[6] ^ COOKIE_BYTES[2],
-      val[7] ^ COOKIE_BYTES[3]
-    ]
-    return { family: 'IPv4', port, address: octets.join('.') }
-  }
-
-  if (familyByte === 0x02 && val.length >= 20) {
-    const raw = new Uint8Array(16)
-    for (let i = 0; i < 4; i++) raw[i] = val[4 + i] ^ COOKIE_BYTES[i]
-    for (let i = 0; i < 12; i++) raw[4 + i] = val[8 + i] ^ transactionId[i]
-    return { family: 'IPv6', port, address: bytesToIpv6(raw) }
-  }
-
-  return null
 }
 
 export function isStunPacket (buf) {
@@ -163,38 +68,27 @@ export function encodeStun (options) {
   if (attributes.username !== undefined) {
     chunks.push(encodeTlv(ATTR_USERNAME, textEncoder.encode(attributes.username)))
   }
-
   if (attributes.priority !== undefined) {
     const b = Buffer.alloc(4)
     b.writeUInt32BE(attributes.priority >>> 0, 0)
     chunks.push(encodeTlv(ATTR_PRIORITY, b))
   }
-
   if (attributes.iceControlling !== undefined) {
     const b = Buffer.alloc(8)
     b.writeBigUInt64BE(BigInt(attributes.iceControlling), 0)
     chunks.push(encodeTlv(ATTR_ICE_CONTROLLING, b))
   }
-
   if (attributes.iceControlled !== undefined) {
     const b = Buffer.alloc(8)
     b.writeBigUInt64BE(BigInt(attributes.iceControlled), 0)
     chunks.push(encodeTlv(ATTR_ICE_CONTROLLED, b))
   }
-
   if (attributes.useCandidate) {
     chunks.push(encodeTlv(ATTR_USE_CANDIDATE, new Uint8Array(0)))
   }
-
   if (attributes.xorMappedAddress !== undefined) {
-    chunks.push(
-      encodeTlv(
-        ATTR_XOR_MAPPED_ADDRESS,
-        encodeXorMappedAddress(attributes.xorMappedAddress, transactionId)
-      )
-    )
+    chunks.push(encodeTlv(ATTR_XOR_MAPPED_ADDRESS, encodeXorMappedAddress(attributes.xorMappedAddress, transactionId)))
   }
-
   if (attributes.errorCode !== undefined) {
     const { code, reason = '' } = attributes.errorCode
     const reasonBytes = textEncoder.encode(reason)
@@ -204,7 +98,6 @@ export function encodeStun (options) {
     b.set(reasonBytes, 4)
     chunks.push(encodeTlv(ATTR_ERROR_CODE, b))
   }
-
   if (attributes.software !== undefined) {
     chunks.push(encodeTlv(ATTR_SOFTWARE, textEncoder.encode(attributes.software)))
   }
@@ -221,12 +114,8 @@ export function encodeStun (options) {
   let offset = STUN_HEADER_LENGTH + bodyBeforeMi.length
 
   if (integrityKey !== null) {
-    // Header length MUST cover attributes up to and including MESSAGE-INTEGRITY (24B), excluding FINGERPRINT
     out.writeUInt16BE(bodyBeforeMi.length + 24, 2)
-    const hmac = crypto
-      .createHmac('sha1', integrityKey)
-      .update(out.subarray(0, offset))
-      .digest()
+    const hmac = crypto.createHmac('sha1', integrityKey).update(out.subarray(0, offset)).digest()
     out.writeUInt16BE(ATTR_MESSAGE_INTEGRITY, offset)
     out.writeUInt16BE(20, offset + 2)
     out.set(hmac, offset + 4)
