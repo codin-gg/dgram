@@ -140,7 +140,9 @@ export class DtlsSession extends EventEmitter {
 
     if (rec.contentType === CONTENT_HANDSHAKE) {
       if (this.state === 'connected') {
-        this.flight.retransmitOnDuplicate()
+        if (this.role === 'server') {
+          this.flight.retransmitOnDuplicate()
+        }
         return
       }
       const rawFrags = parseHandshakeFragments(rec.fragment)
@@ -178,6 +180,19 @@ export class DtlsSession extends EventEmitter {
   _processEpoch1Record (rec) {
     const readKey = this.role === 'client' ? this.keys.serverWriteKey : this.keys.clientWriteKey
     const readIv = this.role === 'client' ? this.keys.serverWriteIv : this.keys.clientWriteIv
+    if (rec.contentType === CONTENT_HANDSHAKE && this.state === 'connected') {
+      if (this.role === 'server') {
+        const dupPlain = openRecord({ record: rec, readKey, readIv, replayWindow: null })
+        if (dupPlain) {
+          this.replayWindow.mark(rec.sequenceNumber)
+          const frags = parseHandshakeFragments(dupPlain)
+          if (frags.length > 0 && frags.every((f) => f.messageSeq < this.reassembler.nextSeq)) {
+            this.flight.retransmitOnDuplicate()
+          }
+        }
+      }
+      return
+    }
     const plaintext = openRecord({
       record: rec,
       readKey,

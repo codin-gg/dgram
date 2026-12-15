@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
 import {
   IceLiteAgent,
+  MAX_PENDING_TX_IDS,
   STUN_BINDING_ERROR_RESPONSE,
   STUN_BINDING_INDICATION,
   STUN_BINDING_REQUEST,
@@ -291,4 +292,44 @@ test('@dgram/stun IceLiteAgent active Binding Request <-> Response handshake (No
   const out = a.handlePacket(res, { address: '127.0.0.1', port: 42000 })
   assert.equal(out, null)
   assert.equal(a.selectedPeer.port, 42000)
+})
+
+test('@dgram/stun IceLiteAgent enforces <= 64 FIFO cap on _pendingTxIds and accepts injected timers', () => {
+  assert.equal(MAX_PENDING_TX_IDS, 64)
+  let fakeNow = 5000
+  const agent = new IceLiteAgent({
+    localUfrag: 'locUfrag',
+    localPwd: 'locPassword1234567890123',
+    remoteUfrag: 'remUfrag',
+    remotePwd: 'remPassword1234567890123',
+    timers: { now: () => fakeNow }
+  })
+  const peer = new IceLiteAgent({
+    localUfrag: 'remUfrag',
+    localPwd: 'remPassword1234567890123',
+    remoteUfrag: 'locUfrag',
+    remotePwd: 'locPassword1234567890123'
+  })
+
+  const reqs = []
+  for (let i = 0; i < 70; i++) {
+    reqs.push(agent.buildBindingRequest())
+    assert.ok(agent._pendingTxIds.size <= 64)
+  }
+  assert.equal(agent._pendingTxIds.size, 64)
+
+  // Oldest 6 transaction IDs (0..5) must have been FIFO-evicted
+  for (let i = 0; i < 6; i++) {
+    const lateRes = peer.handlePacket(reqs[i], { address: '127.0.0.1', port: 43000 })
+    assert.equal(agent.handlePacket(lateRes, { address: '127.0.0.1', port: 44000 }), null)
+    assert.equal(agent.selectedPeer, null)
+  }
+
+  // Entry #6 (7th request) is still valid and latches peer using injected fake clock
+  fakeNow = 9876
+  const validRes = peer.handlePacket(reqs[6], { address: '127.0.0.1', port: 43000 })
+  agent.handlePacket(validRes, { address: '127.0.0.1', port: 44000 })
+  assert.equal(agent.selectedPeer.port, 44000)
+  assert.equal(agent.lastConsentAt, 9876)
+  assert.equal(agent._pendingTxIds.size, 63)
 })

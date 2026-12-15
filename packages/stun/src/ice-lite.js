@@ -8,6 +8,12 @@ import {
   verifyMessageIntegrity
 } from './codec.js'
 
+export const MAX_PENDING_TX_IDS = 64
+
+export const DEFAULT_ICE_TIMERS = {
+  now: () => Date.now()
+}
+
 export class IceLiteAgent {
   constructor (options) {
     const {
@@ -16,6 +22,8 @@ export class IceLiteAgent {
       remoteUfrag = null,
       remotePwd = null,
       requireFingerprint = true,
+      maxPendingTxIds = MAX_PENDING_TX_IDS,
+      timers = DEFAULT_ICE_TIMERS,
       onPeerSelected = null
     } = options || {}
 
@@ -28,6 +36,8 @@ export class IceLiteAgent {
     this.remoteUfrag = remoteUfrag
     this.remotePwd = remotePwd
     this.requireFingerprint = requireFingerprint
+    this.maxPendingTxIds = maxPendingTxIds
+    this.timers = timers === DEFAULT_ICE_TIMERS ? DEFAULT_ICE_TIMERS : { ...DEFAULT_ICE_TIMERS, ...timers }
     this.onPeerSelected = onPeerSelected
 
     this.selectedPeer = null
@@ -47,7 +57,12 @@ export class IceLiteAgent {
       throw new Error('Cannot build STUN Binding Request without remote ICE credentials')
     }
     const transactionId = crypto.randomBytes(12)
-    this._pendingTxIds.add(Buffer.from(transactionId).toString('hex'))
+    const txHex = Buffer.from(transactionId).toString('hex')
+    if (!this._pendingTxIds.has(txHex) && this._pendingTxIds.size >= this.maxPendingTxIds) {
+      const oldest = this._pendingTxIds.values().next().value
+      this._pendingTxIds.delete(oldest)
+    }
+    this._pendingTxIds.add(txHex)
     return encodeStun({
       type: STUN_BINDING_REQUEST,
       transactionId,
@@ -76,7 +91,7 @@ export class IceLiteAgent {
         this.onPeerSelected(this.selectedPeer)
       }
     }
-    this.lastConsentAt = Date.now()
+    this.lastConsentAt = this.timers.now()
   }
 
   handlePacket (buf, rinfo) {

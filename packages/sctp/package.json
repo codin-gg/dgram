@@ -4,8 +4,16 @@
   "description": "Zero-dependency userland SCTP over DTLS and RFC 8832 DCEP",
   "license": "0BSD",
   "type": "module",
+  "files": [
+    "src"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codin-gg/dgram.git",
+    "directory": "packages/sctp"
+  },
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=22.16.0"
   },
   "exports": {
     ".": "./src/index.js",

@@ -422,6 +422,107 @@ test('@dgram/dtls recovers cleanly from dropped handshake packets via determinis
   server.close()
 })
 
+test('@dgram/dtls recovers lost Server Flight 6 when only epoch-1 Finished record is re-delivered or retransmitted', () => {
+  for (const mode of ['replay-seq0', 'rto-epoch1-only']) {
+    const clock = createFakeTimers()
+    const clientCert = generateSelfSignedCertificate()
+    const serverCert = generateSelfSignedCertificate()
+    const wireQueue = []
+    let capturedClientEpoch1 = null
+    let droppedServerFlight6 = false
+    let server = null
+
+    const splitRecords = (datagram) => {
+      const out = []
+      let off = 0
+      while (off + 13 <= datagram.byteLength) {
+        const len = (datagram[off + 11] << 8) | datagram[off + 12]
+        out.push(datagram.subarray(off, off + 13 + len))
+        off += 13 + len
+      }
+      return out
+    }
+
+    const client = new DtlsSession({
+      role: 'client',
+      certificate: clientCert,
+      remoteFingerprint: serverCert.fingerprint,
+      retransmitTimeoutMs: 400,
+      timers: clock,
+      sendPacket: (pkt) => {
+        for (const rec of splitRecords(pkt)) {
+          const epoch = (rec[3] << 8) | rec[4]
+          if (epoch === 1 && rec[0] === CONTENT_HANDSHAKE) {
+            if (!capturedClientEpoch1) capturedClientEpoch1 = new Uint8Array(rec)
+          }
+          // After server is already connected, drop all epoch-0 retransmits so ONLY epoch-1 reaches server
+          if (server.state === 'connected' && epoch === 0) continue
+          wireQueue.push({ target: server, pkt: rec })
+        }
+      }
+    })
+
+    server = new DtlsSession({
+      role: 'server',
+      certificate: serverCert,
+      remoteFingerprint: clientCert.fingerprint,
+      retransmitTimeoutMs: 400,
+      timers: clock,
+      sendPacket: (pkt) => {
+        // Drop Server Flight 6 (contains epoch-1 Finished) the first time it is sent
+        const hasEpoch1 = splitRecords(pkt).some((r) => ((r[3] << 8) | r[4]) === 1)
+        if (hasEpoch1 && !droppedServerFlight6) {
+          droppedServerFlight6 = true
+          return
+        }
+        wireQueue.push({ target: client, pkt })
+      }
+    })
+
+    const pump = () => {
+      while (wireQueue.length > 0) {
+        const { target, pkt } = wireQueue.shift()
+        target.handlePacket(pkt)
+      }
+    }
+
+    client.start()
+    pump()
+    assert.equal(server.state, 'connected')
+    assert.equal(client.state, 'handshaking')
+    assert.ok(capturedClientEpoch1)
+
+    // Tampered epoch-1 handshake packet must be ignored without retransmitting
+    const tamperedEpoch1 = new Uint8Array(capturedClientEpoch1)
+    tamperedEpoch1[tamperedEpoch1.length - 1] ^= 0xff
+    clock.advance(20)
+    server.handlePacket(tamperedEpoch1)
+    pump()
+    assert.equal(client.state, 'handshaking')
+
+    if (mode === 'replay-seq0') {
+      // Re-deliver exact duplicate seq=0 epoch-1 Finished record -> Server retransmits Flight 6
+      server.handlePacket(capturedClientEpoch1)
+      pump()
+    } else {
+      // Advance fake RTO so Client retransmits Flight 5 (with epoch-0 stripped in transit, only seq=1 epoch-1 arrives)
+      clock.advance(400)
+      pump()
+    }
+
+    assert.equal(client.state, 'connected')
+    assert.equal(server.state, 'connected')
+
+    // Duplicate epoch-1 handshake arriving at connected client must not trigger client retransmit ping-pong
+    const beforeCount = wireQueue.length
+    client.handlePacket(capturedClientEpoch1)
+    assert.equal(wireQueue.length, beforeCount)
+
+    client.close()
+    server.close()
+  }
+})
+
 test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout exhaustion, and malformed codecs', () => {
   const clientCert = generateSelfSignedCertificate()
   const serverCert = generateSelfSignedCertificate()
