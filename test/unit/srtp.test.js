@@ -68,6 +68,8 @@ test('@dgram/srtp matches official IETF RFC 3711 Appendix B.3 KDF and RFC 7714 S
 
   const protectedPkt = tx.protectRtp(plainRtp)
   assert.equal(protectedPkt.toHex(), expectedProtectedHex)
+  assert.equal(tx.txKeys, undefined)
+  assert.equal(tx.rxKeys, undefined)
 
   const recovered = rx.unprotectRtp(protectedPkt)
   assert.deepEqual(recovered, plainRtp)

@@ -7,7 +7,7 @@ import {
   decodeStun,
   stunTxKey
 } from '@dgram/stun'
-import { computeIcePriority, formChecklist } from './candidate.js'
+import { candidateFamily, formChecklist, normalizeRemoteCandidate } from './candidate.js'
 import {
   handleBindingRequest,
   handleBindingResponse,
@@ -20,7 +20,8 @@ import {
   bindIceSocket,
   defaultCreateIceSocket,
   defaultDiscoverIceAddresses,
-  gatherAgentCandidates
+  gatherAgentCandidates,
+  getSocketFamily
 } from './gather.js'
 
 const defaultTieBreaker = () => new DataView(crypto.getRandomValues(new Uint8Array(8)).buffer).getBigUint64(0, false)
@@ -120,6 +121,11 @@ export class IceAgent extends EventEmitter {
           return
         }
         this.socket = sock
+        const fam = getSocketFamily(sock)
+        if (fam && this.remoteCandidates.some((c) => candidateFamily(c.address) !== fam)) {
+          this.remoteCandidates = this.remoteCandidates.filter((c) => candidateFamily(c.address) === fam)
+          this.#rebuildChecklist()
+        }
       }, (err) => {
         this.#bindPromise = null
         throw err
@@ -161,17 +167,10 @@ export class IceAgent extends EventEmitter {
   }
 
   addRemoteCandidate (cand) {
-    if (!cand || (cand.protocol && cand.protocol.toLowerCase() !== 'udp')) return
-    if (!this.remoteCandidates.some((c) => c.address === cand.address && c.port === cand.port)) {
-      this.remoteCandidates.push({
-        foundation: cand.foundation || '1',
-        component: cand.component || 1,
-        protocol: 'udp',
-        priority: cand.priority || computeIcePriority(cand.type || 'host'),
-        address: cand.address,
-        port: cand.port,
-        type: cand.type || 'host'
-      })
+    const norm = normalizeRemoteCandidate(cand, getSocketFamily(this.socket))
+    if (!norm) return
+    if (!this.remoteCandidates.some((c) => c.address === norm.address && c.port === norm.port)) {
+      this.remoteCandidates.push(norm)
     }
     this.#rebuildChecklist()
     if (this.remoteUfrag && this.remotePwd && this.checklist.length > 0) this.startChecks()

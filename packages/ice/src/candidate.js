@@ -1,3 +1,4 @@
+import net from 'node:net'
 import { computeCandidatePriority } from '@dgram/sdp'
 import { parseTurnServer } from '@dgram/turn'
 
@@ -98,6 +99,22 @@ export function computePairPriority (controllingPriority, controlledPriority) {
 
 export function candidateFamily (address) {
   return typeof address === 'string' && address.includes(':') ? 'IPv6' : 'IPv4'
+}
+
+export function normalizeRemoteCandidate (cand, sockFamily = null) {
+  if (!cand || (cand.protocol && cand.protocol.toLowerCase() !== 'udp')) return null
+  const ipVer = typeof cand.address === 'string' ? net.isIP(cand.address) : 0
+  if (ipVer === 0) return null
+  if (sockFamily && (ipVer === 6 ? 'IPv6' : 'IPv4') !== sockFamily) return null
+  return {
+    foundation: cand.foundation || '1',
+    component: cand.component || 1,
+    protocol: 'udp',
+    priority: cand.priority || computeIcePriority(cand.type || 'host'),
+    address: cand.address,
+    port: cand.port,
+    type: cand.type || 'host'
+  }
 }
 
 export function buildCandidatePair (local, remote, isControlling) {

@@ -30,7 +30,7 @@ export class RTCDataChannel extends EventTarget {
     this.maxRetransmits = maxRetransmits
     this.protocol = String(protocol)
     this.negotiated = Boolean(negotiated)
-    this.id = negotiated ? id : (typeof id === 'number' ? id : null)
+    this.id = negotiated ? id : null
     this.readyState = 'connecting'
     this.binaryType = 'arraybuffer'
     this.bufferedAmountLowThreshold = 0

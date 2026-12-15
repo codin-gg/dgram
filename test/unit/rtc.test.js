@@ -228,7 +228,8 @@ test('@dgram/rtc reverse setup (passive offer -> active answer) and validation e
   assert.throws(() => pcPassive.createDataChannel('bad', { maxPacketLifeTime: 10, maxRetransmits: 2 }))
   assert.throws(() => pcPassive.createDataChannel('bad-neg', { negotiated: true }))
 
-  const dcUnconnected = pcPassive.createDataChannel('early-close')
+  const dcUnconnected = pcPassive.createDataChannel('early-close', { id: 99 })
+  assert.equal(dcUnconnected.id, null)
   assert.throws(() => dcUnconnected.send('nope'), /InvalidStateError/)
   let errFired = false
   dcUnconnected.onerror = () => { errFired = true }

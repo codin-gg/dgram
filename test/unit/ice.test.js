@@ -855,4 +855,37 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
   assert.equal(fzAgent.checklist[0].state, 'failed')
   assert.equal(fzAgent.checklist[1].state, 'in-progress')
   fzAgent.close()
+
+  // Bound socket IP family filtering: udp4 drops IPv6 & .local mDNS (both pre-bind and post-bind); udp6 drops IPv4
+  using v4Agent = new IceAgent({
+    localUfrag: 'v4Ufrag0',
+    localPwd: 'v4Password00000000000000',
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.type = 'udp4'
+      s.bind = (_p, _a, cb) => queueMicrotask(cb)
+      s.address = () => ({ address: '0.0.0.0', port: 42000, family: 'IPv4' })
+      s.send = () => {}
+      s.close = () => {}
+      return s
+    },
+    discoverAddresses: () => ['127.0.0.1'],
+    timers: clock
+  })
+  // Pre-bind IPv6 and mDNS remote candidates added before socket binds
+  v4Agent.addRemoteCandidate({ address: '2001:db8::99', port: 5000 })
+  v4Agent.addRemoteCandidate({ address: 'obfuscated.local', port: 5000 })
+  v4Agent.addRemoteCandidate({ address: '127.0.0.1', port: 5001 })
+  await v4Agent.gatherCandidates()
+  // Post-bind IPv6 candidate on udp4 socket is ignored immediately
+  v4Agent.addRemoteCandidate({ address: '::1', port: 5002 })
+  assert.equal(v4Agent.remoteCandidates.length, 1)
+  assert.equal(v4Agent.remoteCandidates[0].address, '127.0.0.1')
+
+  const v6Sock = Object.assign(new EventEmitter(), { type: 'udp6', send: () => {}, close: () => {} })
+  using v6Agent = new IceAgent({ localUfrag: 'v6Ufrag0', localPwd: 'v6Password00000000000000', socket: v6Sock, timers: clock })
+  v6Agent.addRemoteCandidate({ address: '127.0.0.1', port: 5000 })
+  v6Agent.addRemoteCandidate({ address: '2001:db8::1', port: 5000 })
+  assert.equal(v6Agent.remoteCandidates.length, 1)
+  assert.equal(v6Agent.remoteCandidates[0].address, '2001:db8::1')
 })

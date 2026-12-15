@@ -177,9 +177,7 @@ export class RtcTransport {
       }
       if (isDtlsClient) this.sctp?.start()
     })
-    this.dtls.on('message', (sctpBytes) => {
-      this.sctp?.handlePacket(sctpBytes)
-    })
+    this.dtls.on('message', (sctpBytes) => this.sctp?.handlePacket(sctpBytes))
     this.dtls.on('error', callbacks.onError)
     this.dtls.on('close', callbacks.onDtlsClose)
 
@@ -280,7 +278,11 @@ export class RtcTransport {
   }
 
   sendToPeer (bytes) {
-    if (this.useFullIce) return this.ice.sendToPeer(bytes)
+    if (this.useFullIce) {
+      if (this.ice.selectedPeer) return this.ice.sendToPeer(bytes)
+      if (this.remoteEndpoint) return this.sendUdp(bytes, this.remoteEndpoint.address, this.remoteEndpoint.port)
+      return
+    }
     const target = this.ice.selectedPeer || this.remoteEndpoint
     if (target) this.sendUdp(bytes, target.address, target.port)
   }

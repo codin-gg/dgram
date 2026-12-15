@@ -1,5 +1,6 @@
 import {
   CONTENT_ALERT,
+  concatBytes,
   sealRecord,
   serializePlaintextRecord
 } from './record.js'
@@ -25,13 +26,7 @@ export function packRecords (records, maxBytes = MAX_FLIGHT_DATAGRAM_BYTES) {
     if (batch.length === 1) {
       datagrams.push(batch[0])
     } else if (batch.length > 1) {
-      const merged = new Uint8Array(batchBytes)
-      let offset = 0
-      for (const rec of batch) {
-        merged.set(rec, offset)
-        offset += rec.byteLength
-      }
-      datagrams.push(merged)
+      datagrams.push(concatBytes(batch))
     }
     batch = []
     batchBytes = 0
@@ -50,10 +45,12 @@ export function packRecords (records, maxBytes = MAX_FLIGHT_DATAGRAM_BYTES) {
 
 export class FlightController {
   #onFail
+  #getWriteMaterial
 
-  constructor (session, onFail = null) {
+  constructor (session, onFail = null, getWriteMaterial = null) {
     this.session = session
     this.#onFail = onFail
+    this.#getWriteMaterial = getWriteMaterial
     this.writeSeqByEpoch = [0n, 0n]
     this.lastFlightSpecs = null
     this.retransmitTimer = null
@@ -62,11 +59,7 @@ export class FlightController {
   }
 
   #writeMaterial () {
-    const { role, keys } = this.session
-    return {
-      writeKey: role === 'client' ? keys.clientWriteKey : keys.serverWriteKey,
-      writeIv: role === 'client' ? keys.clientWriteIv : keys.serverWriteIv
-    }
+    return this.#getWriteMaterial()
   }
 
   sendEncryptedRecord (contentType, plaintext) {

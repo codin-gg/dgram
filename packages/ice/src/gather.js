@@ -25,6 +25,17 @@ export function defaultCreateIceSocket () {
   return dgram.createSocket('udp4')
 }
 
+export function getSocketFamily (socket) {
+  if (!socket) return null
+  if (typeof socket.address === 'function') {
+    const fam = socket.address()?.family
+    if (fam === 'IPv4' || fam === 'IPv6') return fam
+  }
+  if (socket.type === 'udp4') return 'IPv4'
+  if (socket.type === 'udp6') return 'IPv6'
+  return null
+}
+
 export function defaultDiscoverIceAddresses () {
   const addrs = ['127.0.0.1']
   const nets = os.networkInterfaces()

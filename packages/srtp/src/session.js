@@ -66,6 +66,8 @@ function commitWindow (map, maxEntries, ssrc, index, extra = null) {
 }
 
 export class SrtpSession {
+  #txKeys
+  #rxKeys
   #txRtpState = new Map()
   #rxRtpState = new Map()
   #txRtcpIndex = new Map()
@@ -94,10 +96,10 @@ export class SrtpSession {
     this.maxTrackedSsrcs = maxTrackedSsrcs
     this.timers = timers === DEFAULT_SRTP_TIMERS ? DEFAULT_SRTP_TIMERS : { ...DEFAULT_SRTP_TIMERS, ...timers }
 
-    this.txKeys = localSessionKeys
+    this.#txKeys = localSessionKeys
       ? { profile, ...localSessionKeys }
       : deriveSrtpSessionKeys(profile, localMasterKey, localMasterSalt)
-    this.rxKeys = remoteSessionKeys
+    this.#rxKeys = remoteSessionKeys
       ? { profile, ...remoteSessionKeys }
       : deriveSrtpSessionKeys(profile, remoteMasterKey, remoteMasterSalt)
 
@@ -150,7 +152,7 @@ export class SrtpSession {
     const headerBytes = buf.subarray(0, header.headerLength)
     const plaintext = buf.subarray(header.headerLength)
     this.lastActivityAt = this.timers.now()
-    return sealSrtpRtp(this.txKeys, headerBytes, plaintext, header.ssrc, roc, header.sequenceNumber)
+    return sealSrtpRtp(this.#txKeys, headerBytes, plaintext, header.ssrc, roc, header.sequenceNumber)
   }
 
   unprotectRtp (input) {
@@ -166,7 +168,7 @@ export class SrtpSession {
 
     const headerBytes = buf.subarray(0, header.headerLength)
     const bodyAndTag = buf.subarray(header.headerLength)
-    const plain = openSrtpRtp(this.rxKeys, headerBytes, bodyAndTag, header.ssrc, est.roc, header.sequenceNumber)
+    const plain = openSrtpRtp(this.#rxKeys, headerBytes, bodyAndTag, header.ssrc, est.roc, header.sequenceNumber)
     if (!plain) return null
 
     commitWindow(this.#rxRtpState, this.maxTrackedSsrcs, header.ssrc, est.index, {
@@ -192,7 +194,7 @@ export class SrtpSession {
     const srtcpIndex = cur & 0x7fffffff
     this.#txRtcpIndex.set(ssrc, (srtcpIndex + 1) & 0x7fffffff)
     this.lastActivityAt = this.timers.now()
-    return sealSrtpRtcp(this.txKeys, buf, ssrc, srtcpIndex)
+    return sealSrtpRtcp(this.#txKeys, buf, ssrc, srtcpIndex)
   }
 
   unprotectRtcp (input) {
@@ -200,7 +202,7 @@ export class SrtpSession {
     const buf = input instanceof Uint8Array ? input : new Uint8Array(input)
     if (buf.byteLength < RTCP_HEADER_LENGTH || !isRtcpPacket(buf)) return null
 
-    const res = openSrtpRtcp(this.rxKeys, buf, (ssrc, indexBig) => {
+    const res = openSrtpRtcp(this.#rxKeys, buf, (ssrc, indexBig) => {
       if (this.allowReplay) return true
       return isAllowedByWindow(this.#rxRtcpState.get(ssrc), indexBig)
     })

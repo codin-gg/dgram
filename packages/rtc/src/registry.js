@@ -113,9 +113,9 @@ export class DataChannelRegistry {
           maxPacketLifeTime: dcep.maxPacketLifeTime,
           maxRetransmits: dcep.maxRetransmits,
           protocol: dcep.protocol,
-          negotiated: false,
-          id: streamId
+          negotiated: false
         })
+        ctrl.assignId(streamId)
         sctp.reserveStreamId(streamId)
         this.#byStream.set(streamId, dc)
         sctp.sendMessage(streamId, PPID_DCEP, encodeDataChannelAck(), { ordered: true, userByteLength: 0 })

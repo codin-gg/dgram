@@ -341,6 +341,10 @@ test('@dgram/dtls full Client <-> Server handshake under fragmentation and rever
 
   assert.equal(clientConnected, true)
   assert.equal(serverConnected, true)
+  for (const secretProp of ['masterSecret', 'keys', 'cookieSecret', 'ecdh', 'transcriptChunks', 'pendingEpoch1Records', 'flight', 'replayWindow', 'reassembler']) {
+    assert.equal(client[secretProp], undefined)
+    assert.equal(server[secretProp], undefined)
+  }
 
   // Replay an old epoch-0 handshake record while connected to exercise DEFAULT_TIMERS.now() duplicate retransmit + debounce
   server.handlePacket(initialClientPkt)
