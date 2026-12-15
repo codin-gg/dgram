@@ -1,0 +1,14 @@
+{
+  "name": "@dgram/rtc",
+  "version": "0.1.0",
+  "description": "Zero-dependency W3C RTCPeerConnection and RTCDataChannel on node:dgram",
+  "license": "0BSD",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*.js"
+  }
+}

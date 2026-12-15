@@ -1,0 +1,14 @@
+{
+  "name": "@dgram/stun",
+  "version": "0.1.0",
+  "description": "Zero-dependency RFC 8489 STUN Binding codec and ICE-Lite responder",
+  "license": "0BSD",
+  "type": "module",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./*": "./src/*.js"
+  }
+}
