@@ -451,7 +451,7 @@ async function runBrowserHandshake (mode) {
   ], { stdio: 'ignore' })
 
   try {
-    const timeout = new Promise((_, reject) => {
+    const timeout = new Promise((_resolve, reject) => {
       const t = setTimeout(() => {
         reject(new Error(`Timed out waiting for ${mode} real browser WebRTC handshake`))
       }, 12000)
