@@ -193,24 +193,22 @@ export function decodeServerHello (body) {
   const compression = body[off++]
 
   let hasExtendedMasterSecret = false
+  let srtpProfile = null
   if (off + 2 <= body.length) {
     const extTotal = view.readUInt16BE(off); off += 2
     const extEnd = Math.min(body.length, off + extTotal)
     while (off + 4 <= extEnd) {
       const extType = view.readUInt16BE(off)
       const extLen = view.readUInt16BE(off + 2)
-      off += 4 + extLen
+      off += 4
+      if (off + extLen > extEnd) break
       if (extType === EXT_EXTENDED_MASTER_SECRET) hasExtendedMasterSecret = true
+      else if (extType === EXT_USE_SRTP && extLen >= 5) srtpProfile = view.readUInt16BE(off + 2)
+      off += extLen
     }
   }
 
-  return {
-    version,
-    serverRandom,
-    cipherSuite,
-    compression,
-    hasExtendedMasterSecret
-  }
+  return { version, serverRandom, cipherSuite, compression, hasExtendedMasterSecret, srtpProfile }
 }
 
 export function encodeCertificate (certDer) {

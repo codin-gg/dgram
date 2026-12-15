@@ -3,44 +3,34 @@ import { IceLiteAgent } from '@dgram/stun'
 import { IceAgent } from '@dgram/ice'
 import { DtlsSession } from '@dgram/dtls'
 import { SctpAssociation } from '@dgram/sctp'
+import { SrtpSession, isRtcpPacket } from '@dgram/srtp'
 import { classifyPacket } from './demux.js'
-import {
-  DEFAULT_RTC_TIMERS,
-  defaultCreateSocket,
-  defaultDiscoverAddresses,
-  isIpv4Literal
-} from './ports.js'
+import { DEFAULT_RTC_TIMERS, defaultCreateSocket, defaultDiscoverAddresses, isIpv4Literal } from './ports.js'
 
 export class RtcTransport {
   constructor ({
-    iceUfrag,
-    icePwd,
-    iceServers = [],
-    iceTransportPolicy = 'all',
-    useFullIce = false,
-    aggressiveNomination = false,
-    createSocket = defaultCreateSocket,
-    discoverAddresses = defaultDiscoverAddresses,
-    timers = DEFAULT_RTC_TIMERS,
-    onIceConnected,
-    onIceFailed
+    iceUfrag, icePwd, iceServers = [], iceTransportPolicy = 'all', useFullIce = false,
+    aggressiveNomination = false, createSocket = defaultCreateSocket,
+    discoverAddresses = defaultDiscoverAddresses, timers = DEFAULT_RTC_TIMERS,
+    onIceConnected, onIceFailed
   }) {
     this.useFullIce = Boolean(useFullIce)
     this.createSocket = createSocket
     this.discoverAddresses = discoverAddresses
     this.timers = timers === DEFAULT_RTC_TIMERS ? DEFAULT_RTC_TIMERS : { ...DEFAULT_RTC_TIMERS, ...timers }
     this.onIceFailed = onIceFailed
-
     this.localCandidates = []
     this.remoteCandidates = []
     this.remoteEndpoint = null
     this.closed = false
-
     this.socket = null
     this._bindPromise = null
     this.dtls = null
     this.sctp = null
+    this.srtp = null
+    this._callbacks = null
     this._earlyDtlsPackets = []
+    this._earlyRtpPackets = []
     this._iceProbeTimer = null
 
     const handleSelected = (peer) => {
@@ -152,15 +142,8 @@ export class RtcTransport {
   }
 
   startProtocols ({
-    dtlsRole,
-    isOfferer = dtlsRole === 'server',
-    certificate,
-    remoteFingerprint,
-    localSctpPort,
-    remoteSctpPort,
-    remoteIceLite,
-    reservedStreams,
-    callbacks
+    dtlsRole, isOfferer = dtlsRole === 'server', certificate, remoteFingerprint,
+    localSctpPort, remoteSctpPort, remoteIceLite, reservedStreams, callbacks
   }) {
     const isDtlsClient = dtlsRole === 'client'
 
@@ -183,9 +166,16 @@ export class RtcTransport {
     })
 
     for (const sid of reservedStreams) this.sctp.reserveStreamId(sid)
+    this._callbacks = callbacks
     callbacks.onInitSctp?.(this.sctp)
 
     this.dtls.on('connect', () => {
+      if (this.dtls.srtpProfile && !this.srtp) {
+        try {
+          this.srtp = SrtpSession.fromDtls(this.dtls, { timers: this.timers })
+          for (const pkt of this._earlyRtpPackets.splice(0)) this._handleSrtpPacket(pkt)
+        } catch {}
+      }
       if (isDtlsClient && this.sctp) this.sctp.start()
     })
     this.dtls.on('message', (sctpBytes) => {
@@ -242,7 +232,33 @@ export class RtcTransport {
         return
       }
       this.dtls.handlePacket(msg)
+    } else if (kind === 'rtp') {
+      this._handleSrtpPacket(msg)
     }
+  }
+
+  _handleSrtpPacket (msg) {
+    if (!this.srtp) {
+      if (this._earlyRtpPackets.length < 32) this._earlyRtpPackets.push(new Uint8Array(msg))
+      return
+    }
+    if (isRtcpPacket(msg)) {
+      const plain = this.srtp.unprotectRtcp(msg)
+      if (plain) this._callbacks?.onRtcp?.(plain)
+    } else {
+      const plain = this.srtp.unprotectRtp(msg)
+      if (plain) this._callbacks?.onRtp?.(plain)
+    }
+  }
+
+  sendRtp (rtpPacket) {
+    if (!this.srtp) throw new Error('InvalidStateError: DTLS-SRTP session is not connected')
+    this.sendToPeer(this.srtp.protectRtp(rtpPacket))
+  }
+
+  sendRtcp (rtcpPacket) {
+    if (!this.srtp) throw new Error('InvalidStateError: DTLS-SRTP session is not connected')
+    this.sendToPeer(this.srtp.protectRtcp(rtcpPacket))
   }
 
   startIceProbing () {
@@ -283,6 +299,7 @@ export class RtcTransport {
     this.stopIceProbing()
     if (this.sctp) { this.sctp.close(); this.sctp = null }
     if (this.dtls) { this.dtls.close(); this.dtls = null }
+    this.srtp = null
     if (this.useFullIce) {
       this.ice.close()
       this.socket = null

@@ -17,6 +17,7 @@ import {
 } from './fragment.js'
 import { decodeCertificate } from './handshake.js'
 import { DEFAULT_TIMERS, FlightController } from './flight.js'
+import { exportDtlsSrtpKeys, exportKeyingMaterial } from './prf.js'
 import {
   ALERT_BAD_CERTIFICATE,
   deriveEcdheSessionKeys,
@@ -59,6 +60,7 @@ export class DtlsSession extends EventEmitter {
 
     this.state = 'new'
     this.extendedMasterSecret = false
+    this.srtpProfile = null
     this.clientRandom = role === 'client' ? crypto.randomBytes(32) : null
     this.serverRandom = role === 'server' ? crypto.randomBytes(32) : null
     this.cookieSecret = crypto.randomBytes(32)
@@ -91,11 +93,12 @@ export class DtlsSession extends EventEmitter {
 
   close () {
     if (this.state === 'closed') return
+    const shouldAlert = this.state === 'connected' && Boolean(this.keys)
+    this.state = 'closed'
     this.flight.clearRetransmit()
-    if (this.state === 'connected' && this.keys) {
+    if (shouldAlert) {
       this.flight.sendAlert(1, 0, true)
     }
-    this.state = 'closed'
     this.emit('close')
   }
 
@@ -105,6 +108,26 @@ export class DtlsSession extends EventEmitter {
     }
     const bytes = plaintext instanceof Uint8Array ? plaintext : new Uint8Array(plaintext)
     this.flight.sendEncryptedRecord(CONTENT_APPLICATION_DATA, bytes)
+  }
+
+  exportKeyingMaterial (label, outputLength, context = null) {
+    if (this.state !== 'connected' || !this.masterSecret) {
+      throw new Error('Cannot export DTLS keying material before session is connected')
+    }
+    return exportKeyingMaterial(this.masterSecret, this.clientRandom, this.serverRandom, label, outputLength, context)
+  }
+
+  exportSrtpKeys (profile = this.srtpProfile) {
+    if (this.state !== 'connected' || !this.masterSecret) {
+      throw new Error('Cannot export DTLS-SRTP keys before session is connected')
+    }
+    return exportDtlsSrtpKeys({
+      masterSecret: this.masterSecret,
+      clientRandom: this.clientRandom,
+      serverRandom: this.serverRandom,
+      profile,
+      role: this.role
+    })
   }
 
   handlePacket (datagram) {

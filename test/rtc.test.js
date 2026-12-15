@@ -8,7 +8,7 @@ import { DEFAULT_RTC_TIMERS, RTCDataChannel, RTCPeerConnection, classifyPacket }
 import { generateSelfSignedCertificate } from '@dgram/dtls'
 import { parseSdp, serializeSdp } from '@dgram/sdp'
 
-test('@dgram/rtc RFC 7983 first-byte packet router classifies STUN, DTLS, and unknown', () => {
+test('@dgram/rtc RFC 7983 first-byte packet router classifies STUN, DTLS, TURN ChannelData, RTP/RTCP, and unknown', () => {
   assert.equal(classifyPacket(null), 'unknown')
   assert.equal(classifyPacket(new Uint8Array(0)), 'unknown')
   assert.equal(classifyPacket(new Uint8Array([0])), 'stun')
@@ -16,7 +16,11 @@ test('@dgram/rtc RFC 7983 first-byte packet router classifies STUN, DTLS, and un
   assert.equal(classifyPacket(new Uint8Array([20])), 'dtls')
   assert.equal(classifyPacket(new Uint8Array([23])), 'dtls')
   assert.equal(classifyPacket(new Uint8Array([63])), 'dtls')
-  assert.equal(classifyPacket(new Uint8Array([128])), 'unknown')
+  assert.equal(classifyPacket(new Uint8Array([64])), 'turn-channel')
+  assert.equal(classifyPacket(new Uint8Array([127])), 'turn-channel')
+  assert.equal(classifyPacket(new Uint8Array([128])), 'rtp')
+  assert.equal(classifyPacket(new Uint8Array([191])), 'rtp')
+  assert.equal(classifyPacket(new Uint8Array([192])), 'unknown')
 })
 
 test('@dgram/rtc Node <-> Node UDP loopback: multi-channel, 64 KiB, empty payloads, negotiated & post-connect channels', async (t) => {

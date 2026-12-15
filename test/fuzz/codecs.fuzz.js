@@ -45,6 +45,15 @@ import {
 } from '@dgram/sctp'
 import { classifyPacket } from '@dgram/rtc'
 import {
+  MAX_TRACKED_SSRCS,
+  SRTP_AEAD_AES_128_GCM,
+  SRTP_AES128_CM_HMAC_SHA1_80,
+  SrtpSession,
+  encodeRtpPacket,
+  inspectOpusPacket,
+  parseRtpPacket
+} from '@dgram/srtp'
+import {
   TURN_ALLOCATE_RESPONSE,
   TURN_CHANNEL_MIN,
   decodeChannelData,
@@ -177,6 +186,39 @@ const TURN_CORPUS = [
     integrityKey: TURN_KEY,
     fingerprint: true
   })
+]
+
+const SRTP_GCM_KEY = new Uint8Array(16).fill(0x33)
+const SRTP_GCM_SALT = new Uint8Array(12).fill(0x44)
+const SRTP_CM_SALT = new Uint8Array(14).fill(0x55)
+const SRTP_SEED_TX_GCM = new SrtpSession({
+  profile: SRTP_AEAD_AES_128_GCM,
+  localMasterKey: SRTP_GCM_KEY,
+  localMasterSalt: SRTP_GCM_SALT
+})
+const SRTP_SEED_TX_CM = new SrtpSession({
+  profile: SRTP_AES128_CM_HMAC_SHA1_80,
+  localMasterKey: SRTP_GCM_KEY,
+  localMasterSalt: SRTP_CM_SALT
+})
+const SRTP_CORPUS = [
+  SRTP_SEED_TX_GCM.protectRtp(encodeRtpPacket({
+    marker: true,
+    payloadType: 111,
+    sequenceNumber: 42,
+    timestamp: 960,
+    ssrc: 0xdeadbeef,
+    csrcs: [0x11223344],
+    extensionProfile: 0xbede,
+    extensionData: new Uint8Array([0x10, 0xaa])
+  }, new Uint8Array([0xfc, 1, 2, 3, 4, 5, 6]))),
+  SRTP_SEED_TX_GCM.protectRtcp(new Uint8Array([0x80, 200, 0, 6, 0xde, 0xad, 0xbe, 0xef, 1, 2, 3, 4, 5, 6, 7, 8])),
+  SRTP_SEED_TX_CM.protectRtp(encodeRtpPacket({
+    payloadType: 111,
+    sequenceNumber: 100,
+    timestamp: 1920,
+    ssrc: 0xcafebabe
+  }, new Uint8Array([0x48, 9, 9, 9])))
 ]
 
 export default function * codecsFuzzSuite () {
@@ -336,8 +378,51 @@ export default function * codecsFuzzSuite () {
     )
   })
 
+  yield test`@dgram/srtp AEAD-AES-128-GCM & AES-CM packet, RTP header/extension & anti-replay DoS fuzzing`(function * () {
+    yield * fuzz(
+      makeSeeds(50, 0x52790001),
+      (seed) => `srtp aead/rtp/rtcp mutation batch seed=0x${seed.toString(16)}`,
+      (seed) => {
+        const rng = createPrng(seed)
+        const rxGcm = new SrtpSession({
+          profile: SRTP_AEAD_AES_128_GCM,
+          localMasterKey: SRTP_GCM_KEY,
+          localMasterSalt: SRTP_GCM_SALT
+        })
+        const rxCm = new SrtpSession({
+          profile: SRTP_AES128_CM_HMAC_SHA1_80,
+          localMasterKey: SRTP_GCM_KEY,
+          localMasterSalt: SRTP_CM_SALT
+        })
+
+        for (let i = 0; i < 60; i++) {
+          const mutated = mutateBuffer(rng, rng.pick(SRTP_CORPUS))
+
+          const parsedRtp = parseRtpPacket(mutated)
+          if (parsedRtp !== null) {
+            assert.equal(parsedRtp.header.version, 2)
+            assert.ok(parsedRtp.header.headerLength <= mutated.byteLength)
+            const opus = inspectOpusPacket(parsedRtp.payload)
+            assert.ok(opus === null || opus.sampleRateHz === 48000)
+          }
+
+          const gcmOut = rxGcm.unprotect(mutated)
+          assert.ok(gcmOut === null || gcmOut instanceof Uint8Array)
+          const cmOut = rxCm.unprotect(mutated)
+          assert.ok(cmOut === null || cmOut instanceof Uint8Array)
+
+          // Unauthenticated fuzzed packets MUST NEVER allocate unbounded SSRC tracking state
+          assert.ok(rxGcm._rxRtpState.size <= MAX_TRACKED_SSRCS)
+          assert.ok(rxGcm._rxRtcpState.size <= MAX_TRACKED_SSRCS)
+          assert.ok(rxCm._rxRtpState.size <= MAX_TRACKED_SSRCS)
+          assert.ok(rxCm._rxRtcpState.size <= MAX_TRACKED_SSRCS)
+        }
+      }
+    )
+  })
+
   yield test`@dgram/rtc classifyPacket RFC 7983 demux & bounded heap verification`(() => {
-    const validClasses = new Set(['stun', 'dtls', 'unknown'])
+    const validClasses = new Set(['stun', 'dtls', 'turn-channel', 'rtp', 'unknown'])
     for (let b = 0; b <= 255; b++) {
       const cls = classifyPacket(new Uint8Array([b]))
       assert.ok(validClasses.has(cls))

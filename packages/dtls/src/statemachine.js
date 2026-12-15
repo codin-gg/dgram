@@ -89,6 +89,7 @@ export function handleServerHandshake (session, msg) {
 
     session.clientRandom = ch.clientRandom
     session.extendedMasterSecret = ch.hasExtendedMasterSecret
+    session.srtpProfile = selectSrtpProfile(ch.srtpProfiles)
     session.transcriptChunks = [msg.unfragmentedBytes]
 
     const specs = []
@@ -97,7 +98,7 @@ export function handleServerHandshake (session, msg) {
       extendedMasterSecret: session.extendedMasterSecret,
       renegotiationInfo: ch.hasRenegotiationInfo,
       ecPointFormats: ch.hasEcPointFormats,
-      srtpProfile: selectSrtpProfile(ch.srtpProfiles)
+      srtpProfile: session.srtpProfile
     }))
     appendHandshakeSpecs(session, specs, 0, HS_CERTIFICATE, encodeCertificate(session.certificate.certDer))
     appendHandshakeSpecs(session, specs, 0, HS_SERVER_KEY_EXCHANGE, encodeServerKeyExchange({
@@ -177,6 +178,7 @@ export function handleClientHandshake (session, msg) {
     }
     session.serverRandom = sh.serverRandom
     session.extendedMasterSecret = sh.hasExtendedMasterSecret
+    session.srtpProfile = sh.srtpProfile ?? null
     session.transcriptChunks.push(msg.unfragmentedBytes)
     return
   }

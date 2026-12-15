@@ -1,11 +1,6 @@
-import {
-  formatCandidate,
-  generateIceCredentials,
-  parseCandidate,
-  parseSdp,
-  serializeSdp
-} from '@dgram/sdp'
+import { formatCandidate, generateIceCredentials, parseCandidate, parseSdp, serializeSdp } from '@dgram/sdp'
 import { generateSelfSignedCertificate } from '@dgram/dtls'
+import { encodeRtpPacket, inspectOpusPacket, parseRtpPacket } from '@dgram/srtp'
 import { DataChannelRegistry } from './registry.js'
 import { RtcTransport } from './transport.js'
 
@@ -13,14 +8,8 @@ export class RTCPeerConnection extends EventTarget {
   constructor (configuration = {}) {
     super()
     const {
-      certificate = null,
-      iceServers = [],
-      iceTransportPolicy = 'all',
-      iceMode = null,
-      aggressiveNomination = false,
-      createSocket,
-      discoverAddresses,
-      timers
+      certificate = null, iceServers = [], iceTransportPolicy = 'all', iceMode = null,
+      aggressiveNomination = false, createSocket, discoverAddresses, timers
     } = configuration || {}
 
     this._config = configuration
@@ -30,7 +19,6 @@ export class RTCPeerConnection extends EventTarget {
     const creds = generateIceCredentials()
     this._iceUfrag = creds.iceUfrag
     this._icePwd = creds.icePwd
-
     this.signalingState = 'stable'
     this.iceGatheringState = 'new'
     this.iceConnectionState = 'new'
@@ -38,7 +26,6 @@ export class RTCPeerConnection extends EventTarget {
     this.localDescription = null
     this.remoteDescription = null
     this.sctp = null
-
     this._localParsed = null
     this._remoteParsed = null
     this._handlers = new Map()
@@ -79,6 +66,28 @@ export class RTCPeerConnection extends EventTarget {
 
   get onsignalingstatechange () { return this._getHandler('signalingstatechange') }
   set onsignalingstatechange (fn) { this._setHandler('signalingstatechange', fn) }
+
+  get onrtp () { return this._getHandler('rtp') }
+  set onrtp (fn) { this._setHandler('rtp', fn) }
+
+  get onrtcp () { return this._getHandler('rtcp') }
+  set onrtcp (fn) { this._setHandler('rtcp', fn) }
+
+  get srtp () { return this._transport.srtp }
+
+  sendRtp (packetOrHeader, payload = null) {
+    this._ensureOpen()
+    const pkt = packetOrHeader instanceof Uint8Array
+      ? packetOrHeader
+      : encodeRtpPacket(packetOrHeader, payload || new Uint8Array(0))
+    this._transport.sendRtp(pkt)
+    return pkt
+  }
+
+  sendRtcp (rtcpPacket) {
+    this._ensureOpen()
+    this._transport.sendRtcp(rtcpPacket)
+  }
 
   createDataChannel (label, options = {}) {
     this._ensureOpen()
@@ -239,7 +248,14 @@ export class RTCPeerConnection extends EventTarget {
         onSctpMessage: (msg) => this._channels.onSctpMessage(msg),
         onBufferedAmountChange: (ev) => this._channels.onBufferedAmountChange(ev),
         onStreamReset: (sid) => this._channels.onStreamReset(sid),
-        onSctpClose: () => this._channels.closeAll()
+        onSctpClose: () => this._channels.closeAll(),
+        onRtp: (packet) => {
+          const parsed = parseRtpPacket(packet)
+          if (!parsed) return
+          const opus = inspectOpusPacket(parsed.payload)
+          this.dispatchEvent(Object.assign(new Event('rtp'), { packet, header: parsed.header, payload: parsed.payload, opus }))
+        },
+        onRtcp: (packet) => this.dispatchEvent(Object.assign(new Event('rtcp'), { packet }))
       }
     })
   }
