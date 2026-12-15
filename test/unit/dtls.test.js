@@ -28,9 +28,14 @@ import {
   decodeServerHello,
   deriveKeyBlock,
   deriveMasterSecret,
+  encodeCertificate,
   encodeClientHello,
   encodeHandshakeFragment,
+  encodeServerHello,
+  encodeServerKeyExchange,
   generateSelfSignedCertificate,
+  HS_FINISHED,
+  HS_HELLO_VERIFY_REQUEST,
   openRecord,
   parseDtlsRecords,
   parseHandshakeFragments,
@@ -655,4 +660,86 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout ex
     peer.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 1n, fragment: badMsg.unfragmentedBytes }))
     assert.equal(peer.state, 'failed')
   }
+
+  // Additional wire boundary & malformed codec guards across handshake.js, record.js, cert.js & statemachine.js
+  const futureCert = generateSelfSignedCertificate({
+    notBefore: new Date('2055-01-01T00:00:00Z'),
+    notAfter: new Date('2056-01-01T00:00:00Z')
+  })
+  assert.ok(futureCert.certDer.byteLength > 256)
+
+  // Record layer boundary rejections (bad contentType, bad version, truncated length)
+  assert.deepEqual(parseDtlsRecords(new Uint8Array([19, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), [])
+  assert.deepEqual(parseDtlsRecords(new Uint8Array([22, 0x03, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])), [])
+  assert.deepEqual(parseDtlsRecords(new Uint8Array([22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 1])), [])
+
+  // Handshake decoder malformed truncation boundaries
+  const badSidCh = new Uint8Array(40); badSidCh[34] = 10
+  assert.equal(decodeClientHello(badSidCh), null)
+  const badCookieCh = new Uint8Array(40); badCookieCh[35] = 10
+  assert.equal(decodeClientHello(badCookieCh), null)
+  const oddCsCh = new Uint8Array(42); oddCsCh[37] = 3
+  assert.equal(decodeClientHello(oddCsCh), null)
+  const badCompCh = new Uint8Array(42); badCompCh[38] = 10
+  assert.equal(decodeClientHello(badCompCh), null)
+  const noExtCh = new Uint8Array(40); noExtCh[37] = 2; noExtCh[39] = 0xff; noExtCh[40 - 2] = 0x00; noExtCh[38] = 0x00
+  const parsedNoExt = decodeClientHello(new Uint8Array([...new Uint8Array(36), 0, 2, 0x00, 0xff, 1, 0]))
+  assert.equal(parsedNoExt.hasRenegotiationInfo, true)
+  const truncExtCh = new Uint8Array([...new Uint8Array(36), 0, 2, 0xc0, 0x2b, 1, 0, 0, 6, 0, 0x17, 0, 10])
+  assert.ok(decodeClientHello(truncExtCh))
+
+  assert.equal(decodeHelloVerifyRequest(new Uint8Array([0xfe, 0xfd, 10, 1])), null)
+  const minSh = encodeServerHello({ serverRandom: new Uint8Array(32), extendedMasterSecret: false, renegotiationInfo: false, ecPointFormats: false })
+  assert.equal(decodeServerHello(minSh).hasExtendedMasterSecret, false)
+  const badSidSh = new Uint8Array(40); badSidSh[34] = 20
+  assert.equal(decodeServerHello(badSidSh), null)
+  assert.equal(decodeCertificate(new Uint8Array([0, 0, 10, 0, 0, 1, 1])), null)
+  assert.equal(decodeCertificate(new Uint8Array([0, 0, 3, 0, 0, 0])), null)
+  assert.equal(decodeClientKeyExchange(new Uint8Array([5, 1, 2])), null)
+
+  // ServerKeyExchange & CertificateVerify rejection branches
+  const ecdhTmp = crypto.createECDH('prime256v1')
+  ecdhTmp.generateKeys()
+  const validSke = encodeServerKeyExchange({
+    ecdhPublicKey: new Uint8Array(ecdhTmp.getPublicKey()),
+    clientRandom: new Uint8Array(32),
+    serverRandom: new Uint8Array(32),
+    signingKey: serverCert.privateKey
+  })
+  const badCurveSke = new Uint8Array(validSke); badCurveSke[0] = 0x01
+  assert.equal(decodeAndVerifyServerKeyExchange({ body: badCurveSke, clientRandom: new Uint8Array(32), serverRandom: new Uint8Array(32), remotePublicKey: serverCert.publicKey }), null)
+  const truncPubSke = new Uint8Array([0x03, 0x00, 0x17, 65, 1, 2, 3, 4])
+  assert.equal(decodeAndVerifyServerKeyExchange({ body: truncPubSke, clientRandom: new Uint8Array(32), serverRandom: new Uint8Array(32), remotePublicKey: serverCert.publicKey }), null)
+  const badSigAlgSke = new Uint8Array(validSke); badSigAlgSke[4 + ecdhTmp.getPublicKey().length + 1] = 1
+  assert.equal(decodeAndVerifyServerKeyExchange({ body: badSigAlgSke, clientRandom: new Uint8Array(32), serverRandom: new Uint8Array(32), remotePublicKey: serverCert.publicKey }), null)
+  const badHashSke = new Uint8Array(validSke); badHashSke[4 + ecdhTmp.getPublicKey().length] = 99
+  assert.equal(decodeAndVerifyServerKeyExchange({ body: badHashSke, clientRandom: new Uint8Array(32), serverRandom: new Uint8Array(32), remotePublicKey: serverCert.publicKey }), null)
+  assert.equal(decodeAndVerifyServerKeyExchange({ body: validSke, clientRandom: new Uint8Array(32), serverRandom: new Uint8Array(32), remotePublicKey: clientCert.publicKey }), null)
+  assert.equal(verifyCertificateVerify(new Uint8Array([4, 3, 0, 4, 1, 2, 3, 4]), new Uint8Array(10), serverCert.publicKey), false)
+
+  // Invalid X.509 DER body (matching fingerprint disabled) & invalid ECDH point & malformed HVR ignored
+  const unparseableCertSrv = new DtlsSession({ role: 'server', requireCookie: false, sendPacket: () => {} })
+  unparseableCertSrv.on('error', () => {})
+  unparseableCertSrv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 0n, fragment: validCh.unfragmentedBytes }))
+  const garbageX509 = sliceHandshakeMessage({ msgType: HS_CERTIFICATE, messageSeq: 1, body: encodeCertificate(new Uint8Array([0x30, 0x03, 1, 2, 3])) })
+  unparseableCertSrv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 1n, fragment: garbageX509.unfragmentedBytes }))
+  assert.equal(unparseableCertSrv.state, 'failed')
+
+  const badEcdhSrv = new DtlsSession({ role: 'server', requireCookie: false, sendPacket: () => {} })
+  badEcdhSrv.on('error', () => {})
+  badEcdhSrv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 0n, fragment: validCh.unfragmentedBytes }))
+  const realCertHs = sliceHandshakeMessage({ msgType: HS_CERTIFICATE, messageSeq: 1, body: encodeCertificate(clientCert.certDer) })
+  const badPointCke = sliceHandshakeMessage({ msgType: HS_CLIENT_KEY_EXCHANGE, messageSeq: 2, body: new Uint8Array([3, 0xff, 0xff, 0xff]) })
+  badEcdhSrv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 1n, fragment: realCertHs.unfragmentedBytes }))
+  badEcdhSrv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 2n, fragment: badPointCke.unfragmentedBytes }))
+  assert.equal(badEcdhSrv.state, 'failed')
+
+  const hvrCli = new DtlsSession({ role: 'client', sendPacket: () => {} })
+  hvrCli.start()
+  const badHvr = sliceHandshakeMessage({ msgType: HS_HELLO_VERIFY_REQUEST, messageSeq: 0, body: new Uint8Array([0xfe]) })
+  hvrCli.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 0n, fragment: badHvr.unfragmentedBytes }))
+  assert.equal(hvrCli.state, 'handshaking')
+  hvrCli[Symbol.dispose]()
+  assert.equal(hvrCli.state, 'closed')
+  assert.ok(HS_FINISHED === 20)
 })

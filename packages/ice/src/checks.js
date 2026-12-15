@@ -11,6 +11,20 @@ import { computeFoundation, computeIcePriority } from './candidate.js'
 
 export const MAX_PENDING_ICE_CHECKS = 64
 
+function resolvePair (agent, pair) {
+  return agent.checklist.find((p) => p.key === pair.key) || pair
+}
+
+function consumePendingCheck (ctx, buf, msg, txKey) {
+  const { agent, pendingChecks } = ctx
+  const check = pendingChecks.get(txKey)
+  if (!check || !msg.hasMessageIntegrity) return null
+  if (!verifyMessageIntegrity(buf, agent.remotePwd, msg.messageIntegrityOffset)) return null
+  agent.timers.clearTimeout(check.timer)
+  pendingChecks.delete(txKey)
+  return check
+}
+
 export function transmitOnPair (ctx, pair, bytes) {
   const { agent, bindingPromises } = ctx
   if (agent.state === 'closed') return
@@ -47,7 +61,7 @@ export function sendConnectivityCheck (ctx, pair, useCandidate) {
   const roleAttr = sentRole === 'controlling'
     ? { iceControlling: agent.tieBreaker }
     : { iceControlled: agent.tieBreaker }
-  const nominating = Boolean(sentRole === 'controlling' && useCandidate)
+  const nominating = sentRole === 'controlling' && Boolean(useCandidate)
 
   const wire = encodeStun({
     type: STUN_BINDING_REQUEST,
@@ -68,7 +82,7 @@ export function sendConnectivityCheck (ctx, pair, useCandidate) {
       if (!pendingChecks.has(txKey) || agent.state === 'closed') return
       if (entry.attempt >= agent.maxRetransmits) {
         pendingChecks.delete(txKey)
-        const target = agent.checklist.find((p) => p.key === pair.key) || pair
+        const target = resolvePair(agent, pair)
         if (target.state === 'in-progress') target.state = 'failed'
         ctx.clearNominatingIf(target)
         ctx.paceTick()
@@ -163,37 +177,30 @@ export function handleBindingRequest (ctx, buf, msg, rinfo, viaTurn) {
 }
 
 export function handleErrorResponse (ctx, buf, msg, txKey) {
-  const { agent, pendingChecks } = ctx
-  const check = pendingChecks.get(txKey)
-  if (!check || !agent.remotePwd || !msg.hasMessageIntegrity) return null
-  if (!verifyMessageIntegrity(buf, agent.remotePwd, msg.messageIntegrityOffset)) return null
-  agent.timers.clearTimeout(check.timer)
-  pendingChecks.delete(txKey)
+  const check = consumePendingCheck(ctx, buf, msg, txKey)
+  if (!check) return null
+  const { agent } = ctx
+  const target = resolvePair(agent, check.pair)
 
   if (msg.attributes.errorCode?.code === 487) {
     if (agent.role === check.sentRole) {
       agent.setRole(check.sentRole === 'controlling' ? 'controlled' : 'controlling')
     }
-    const updated = agent.checklist.find((p) => p.key === check.pair.key) || check.pair
-    updated.state = 'waiting'
-    agent.triggeredQueue.unshift(updated)
-    ctx.paceTick()
+    const refreshed = resolvePair(agent, check.pair)
+    refreshed.state = 'waiting'
+    agent.triggeredQueue.unshift(refreshed)
   } else {
-    const target = agent.checklist.find((p) => p.key === check.pair.key) || check.pair
     target.state = 'failed'
     ctx.clearNominatingIf(target)
-    ctx.paceTick()
   }
+  ctx.paceTick()
   return null
 }
 
 export function handleBindingResponse (ctx, buf, msg, txKey) {
-  const { agent, pendingChecks } = ctx
-  const check = pendingChecks.get(txKey)
-  if (!check || !agent.remotePwd || !msg.hasMessageIntegrity) return null
-  if (!verifyMessageIntegrity(buf, agent.remotePwd, msg.messageIntegrityOffset)) return null
-  agent.timers.clearTimeout(check.timer)
-  pendingChecks.delete(txKey)
+  const check = consumePendingCheck(ctx, buf, msg, txKey)
+  if (!check) return null
+  const { agent } = ctx
 
   const mapped = msg.attributes.xorMappedAddress
   if (mapped && check.pair.local.type !== 'relay') {
@@ -215,7 +222,7 @@ export function handleBindingResponse (ctx, buf, msg, txKey) {
     }
   }
 
-  const pair = agent.checklist.find((p) => p.key === check.pair.key) || check.pair
+  const pair = resolvePair(agent, check.pair)
   pair.state = 'succeeded'
   agent.lastConsentAt = agent.timers.now()
   for (const other of agent.checklist) {

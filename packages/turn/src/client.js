@@ -272,7 +272,7 @@ export class TurnClient extends EventEmitter {
 
   #scheduleRefresh () {
     this.#clearRefreshTimer()
-    if (this.state === 'closed' || this.lifetime <= 0) return
+    if (this.lifetime <= 0) return
     this.#refreshTimer = this.timers.setTimeout(() => {
       this.#refreshTimer = null
       this.refresh().catch((err) => { if (this.listenerCount('error') > 0) this.emit('error', err) })

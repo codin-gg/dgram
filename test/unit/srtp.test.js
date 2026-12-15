@@ -14,9 +14,11 @@ import {
   encodeRtpPacket,
   inspectOpusPacket,
   isRtcpPacket,
+  openSrtpRtcp,
   parseRtpHeader,
   parseRtpPacket,
-  rewriteRtpHeader
+  rewriteRtpHeader,
+  sealSrtpRtcp
 } from '@dgram/srtp'
 import { DtlsSession, exportDtlsSrtpKeys, exportKeyingMaterial, generateSelfSignedCertificate } from '@dgram/dtls'
 import { RTCPeerConnection } from '@dgram/rtc'
@@ -399,9 +401,29 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
   assert.equal(subscriberRtcp.length, 1)
   assert.deepEqual(subscriberRtcp[0], srRtcp)
 
-  pcPublisher.close()
-  pcBridgeIn.close()
-  pcBridgeOut.close()
-  pcSubscriber.close()
+  pcPublisher[Symbol.dispose]()
+  pcBridgeIn[Symbol.dispose]()
+  pcBridgeOut[Symbol.dispose]()
+  pcSubscriber[Symbol.dispose]()
   assert.equal(clock.pendingCount(), 0)
+
+  // 3. Additional RTP/RTCP & SRTP KDF boundary branches
+  const abPayload = new Uint8Array([1, 2, 3, 4]).buffer
+  const paddedRtp = encodeRtpPacket({ padding: true, marker: true, payloadType: 111 }, abPayload)
+  assert.equal(parseRtpPacket(paddedRtp.buffer).header.padding, true)
+  assert.equal(parseRtpPacket(null), null)
+  assert.equal(parseRtpPacket(new Uint8Array(4)), null)
+  const rewrittenA = rewriteRtpHeader(paddedRtp.buffer, { marker: false })
+  assert.equal(parseRtpHeader(rewrittenA).marker, false)
+  const rewrittenB = rewriteRtpHeader(rewrittenA, { payloadType: 96 })
+  assert.equal(parseRtpHeader(rewrittenB).payloadType, 96)
+  assert.deepEqual(encodeRtpPacket().subarray(0, 2), new Uint8Array([0x80, 111]))
+
+  const cmKeys = deriveSrtpSessionKeys(SRTP_AES128_CM_HMAC_SHA1_80, new Uint8Array(16), new Uint8Array(14))
+  const gcmKeys = deriveSrtpSessionKeys(SRTP_AEAD_AES_128_GCM, new Uint8Array(16), new Uint8Array(12))
+  assert.equal(openSrtpRtcp(cmKeys, new Uint8Array(10)), null)
+  assert.equal(openSrtpRtcp(gcmKeys, new Uint8Array(10)), null)
+  const rtcpSample = new Uint8Array([0x80, 200, 0, 1, 1, 2, 3, 4, 9, 9, 9, 9])
+  assert.deepEqual(openSrtpRtcp(cmKeys, sealSrtpRtcp(cmKeys, rtcpSample, 0x01020304, 1)).packet, rtcpSample)
+  assert.deepEqual(openSrtpRtcp(gcmKeys, sealSrtpRtcp(gcmKeys, rtcpSample, 0x01020304, 1)).packet, rtcpSample)
 })

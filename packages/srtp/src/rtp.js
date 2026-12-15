@@ -13,6 +13,8 @@ const OPUS_CONFIG_TABLE = [
   ['celt', 'FB', 2.5], ['celt', 'FB', 5], ['celt', 'FB', 10], ['celt', 'FB', 20]
 ]
 
+const toBytes = (input) => input instanceof Uint8Array ? input : new Uint8Array(input)
+
 export function isRtcpPacket (buf) {
   if (!buf || buf.byteLength < RTCP_HEADER_LENGTH) return false
   if ((buf[0] & 0xc0) !== 0x80) return false
@@ -21,7 +23,7 @@ export function isRtcpPacket (buf) {
 
 export function parseRtpHeader (input) {
   if (!input) return null
-  const buf = input instanceof Uint8Array ? input : new Uint8Array(input)
+  const buf = toBytes(input)
   if (buf.byteLength < RTP_FIXED_HEADER_LENGTH) return null
   if ((buf[0] & 0xc0) !== 0x80 || isRtcpPacket(buf)) return null
 
@@ -74,7 +76,7 @@ export function parseRtpHeader (input) {
 
 export function parseRtpPacket (input) {
   if (!input) return null
-  const buf = input instanceof Uint8Array ? input : new Uint8Array(input)
+  const buf = toBytes(input)
   const header = parseRtpHeader(buf)
   if (!header) return null
   return {
@@ -84,7 +86,7 @@ export function parseRtpPacket (input) {
   }
 }
 
-export function encodeRtpPacket (header, payload = new Uint8Array(0)) {
+export function encodeRtpPacket (header = {}, payload = new Uint8Array(0)) {
   const {
     padding = false,
     marker = false,
@@ -95,12 +97,12 @@ export function encodeRtpPacket (header, payload = new Uint8Array(0)) {
     csrcs = [],
     extensionProfile = null,
     extensionData = null
-  } = header || {}
+  } = header
 
   if (csrcs.length > 15) throw new RangeError('RTP CSRC count cannot exceed 15')
-  const body = payload instanceof Uint8Array ? payload : new Uint8Array(payload)
+  const body = toBytes(payload)
   const hasExt = extensionProfile !== null && extensionData !== null
-  const extRaw = hasExt ? (extensionData instanceof Uint8Array ? extensionData : new Uint8Array(extensionData)) : null
+  const extRaw = hasExt ? toBytes(extensionData) : null
   const extPaddedLen = hasExt ? ((extRaw.byteLength + 3) & ~3) : 0
   const headerLen = RTP_FIXED_HEADER_LENGTH + (csrcs.length * 4) + (hasExt ? 4 + extPaddedLen : 0)
 
@@ -128,7 +130,7 @@ export function encodeRtpPacket (header, payload = new Uint8Array(0)) {
 }
 
 export function rewriteRtpHeader (packet, overrides = {}) {
-  const src = packet instanceof Uint8Array ? packet : new Uint8Array(packet)
+  const src = toBytes(packet)
   if (!parseRtpHeader(src)) throw new TypeError('Invalid RTP packet for header rewrite')
   const out = new Uint8Array(src)
   const dv = new DataView(out.buffer)

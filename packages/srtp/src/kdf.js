@@ -78,7 +78,7 @@ export function deriveSrtpSessionKeys (profile, masterKey, masterSalt) {
       srtcpSalt: aesCmPrf(masterKey, masterSalt, LABEL_SRTCP_SALT, 14)
     }
   }
-  throw new RangeError(`Unsupported SRTP profile: 0x${(profile ?? 0).toString(16)}`)
+  throw new RangeError(`Unsupported SRTP profile: 0x${Number(profile).toString(16)}`)
 }
 
 export function buildGcmRtpIv (salt12, ssrc, roc, seq) {
@@ -204,7 +204,7 @@ export function sealSrtpRtcp (keys, rtcpPacket, ssrc, srtcpIndex) {
   return concatBytes([prefix, mac.subarray(0, SHA1_80_TAG_LENGTH)])
 }
 
-export function openSrtpRtcp (keys, srtcpPacket, checkReplay) {
+export function openSrtpRtcp (keys, srtcpPacket, checkReplay = null) {
   const dv = new DataView(srtcpPacket.buffer, srtcpPacket.byteOffset, srtcpPacket.byteLength)
   const ssrc = dv.getUint32(4, false)
 

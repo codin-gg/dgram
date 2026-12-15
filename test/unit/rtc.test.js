@@ -429,4 +429,64 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
   pump()
   assert.equal(badA.connectionState, 'failed')
   assert.equal(dcErrors.length, 1)
+
+  // 4. Candidate filtering (TCP / mDNS), concurrent bind dedup, close-during-bind, handler clearing & early DTLS buffering
+  const guardPc = new RTCPeerConnection()
+  guardPc.ondatachannel = () => {}
+  guardPc.ondatachannel = null
+  assert.equal(guardPc.ondatachannel, null)
+  const guardDc = guardPc.createDataChannel('guard')
+  assert.equal(guardDc.bufferedAmount, 0)
+  await guardPc.addIceCandidate(null)
+  await guardPc.addIceCandidate({ candidate: 'candidate:1 1 tcp 2128609279 127.0.0.1 9999 typ host' })
+  await guardPc.addIceCandidate({ candidate: 'candidate:2 1 udp 2122260223 peer.local 54321 typ host' })
+  guardPc[Symbol.dispose]()
+
+  let deferredBindCb = null
+  let deferredSocketClosed = false
+  const bindRacePc = new RTCPeerConnection({
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.bind = (_p, _a, cb) => { deferredBindCb = cb }
+      s.close = () => { deferredSocketClosed = true }
+      return s
+    }
+  })
+  const pOffer1 = bindRacePc.createOffer()
+  const pOffer2 = bindRacePc.createOffer()
+  bindRacePc.close()
+  deferredBindCb()
+  await Promise.all([pOffer1, pOffer2])
+  assert.equal(deferredSocketClosed, true)
+
+  // Early DTLS packet arriving on bound virtual socket before setLocalDescription(answer) is buffered and processed
+  const earlyA = new RTCPeerConnection({
+    createSocket: createVirtualSocket('10.10.0.5'),
+    discoverAddresses: () => ['10.10.0.5'],
+    timers: fakeTimers
+  })
+  const earlyB = new RTCPeerConnection({
+    createSocket: createVirtualSocket('10.10.0.6'),
+    discoverAddresses: () => ['10.10.0.6'],
+    timers: fakeTimers
+  })
+  const earlyDc = earlyA.createDataChannel('early-dtls')
+  let earlyOpened = false
+  earlyDc.onopen = () => { earlyOpened = true }
+  const eo = await earlyA.createOffer()
+  await earlyA.setLocalDescription(eo)
+  await earlyB.setRemoteDescription(eo)
+  // Inject a dummy DTLS-range byte packet onto earlyB's socket before earlyB calls setLocalDescription
+  for (const [ep, s] of bus.entries()) {
+    if (ep.startsWith('10.10.0.6:')) {
+      s.emit('message', new Uint8Array([22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), { address: '10.10.0.5', port: 50000 })
+    }
+  }
+  const ea = await earlyB.createAnswer()
+  await earlyA.setRemoteDescription(ea)
+  await earlyB.setLocalDescription(ea)
+  pump()
+  assert.equal(earlyOpened, true)
+  earlyA[Symbol.dispose]()
+  earlyB[Symbol.dispose]()
 })

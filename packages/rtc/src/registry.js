@@ -1,6 +1,5 @@
 import {
   DCEP_DATA_CHANNEL_ACK,
-  DCEP_DATA_CHANNEL_OPEN,
   PPID_DCEP,
   decodeDcepMessage,
   decodeUserPayload,
@@ -58,7 +57,7 @@ export class DataChannelRegistry {
       ctrl.assignId(sid)
       this.#byStream.set(sid, dc)
       if (sctp.state === 'established') {
-        this.sendDcepOpen(dc)
+        this.#sendDcepOpen(sctp, dc)
       } else {
         this.#pendingLocal.push(dc)
       }
@@ -74,24 +73,22 @@ export class DataChannelRegistry {
 
   initSctpStreams (sctp) {
     for (const dc of this.#pendingLocal) {
-      if (dc.id === null) this.#controllers.get(dc).assignId(sctp.allocateStreamId())
-      else sctp.reserveStreamId(dc.id)
+      this.#controllers.get(dc).assignId(sctp.allocateStreamId())
       this.#byStream.set(dc.id, dc)
     }
   }
 
   onSctpConnect () {
+    const sctp = this.sctp
     for (const dc of this.#byStream.values()) {
       if (dc.negotiated) this.#controllers.get(dc).markOpen()
     }
     for (const dc of this.#pendingLocal.splice(0)) {
-      this.sendDcepOpen(dc)
+      this.#sendDcepOpen(sctp, dc)
     }
   }
 
-  sendDcepOpen (dc) {
-    const sctp = this.sctp
-    if (!sctp || sctp.state !== 'established') return
+  #sendDcepOpen (sctp, dc) {
     const openBytes = encodeDataChannelOpen({
       label: dc.label,
       protocol: dc.protocol,
@@ -110,7 +107,7 @@ export class DataChannelRegistry {
       if (dcep.messageType === DCEP_DATA_CHANNEL_ACK) {
         const dc = this.#byStream.get(streamId)
         if (dc) this.#controllers.get(dc).markOpen()
-      } else if (dcep.messageType === DCEP_DATA_CHANNEL_OPEN && sctp) {
+      } else {
         const { dc, ctrl } = this.#buildChannel(dcep.label, {
           ordered: dcep.ordered,
           maxPacketLifeTime: dcep.maxPacketLifeTime,

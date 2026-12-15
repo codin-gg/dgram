@@ -44,10 +44,10 @@ function appendHandshakeSpecs (session, specs, epoch, msgType, body) {
 }
 
 function selectSrtpProfile (profiles) {
-  for (const preferred of [0x0007, 0x0001, 0x0008]) {
+  for (const preferred of [0x0007, 0x0001]) {
     if (profiles.includes(preferred)) return preferred
   }
-  return profiles.length > 0 ? profiles[0] : null
+  return null
 }
 
 export function sendClientHello (session, cookie) {
@@ -143,9 +143,6 @@ export function handleServerHandshake (ctx, msg) {
   }
 
   if (msg.msgType === HS_FINISHED && msg.epoch === 1) {
-    if (!session.masterSecret) {
-      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unexpected Finished')
-    }
     const expected = computeVerifyData(session.masterSecret, 'client', ctx.transcriptHash())
     if (msg.body.byteLength !== 12 || !crypto.timingSafeEqual(msg.body, expected)) {
       return ctx.abortWithAlert(ALERT_DECRYPT_ERROR, 'Client Finished verify_data mismatch')
@@ -242,9 +239,6 @@ export function handleClientHandshake (ctx, msg) {
   }
 
   if (msg.msgType === HS_FINISHED && msg.epoch === 1) {
-    if (!session.masterSecret) {
-      return ctx.abortWithAlert(ALERT_HANDSHAKE_FAILURE, 'Unexpected server Finished')
-    }
     const expected = computeVerifyData(session.masterSecret, 'server', ctx.transcriptHash())
     if (msg.body.byteLength !== 12 || !crypto.timingSafeEqual(msg.body, expected)) {
       return ctx.abortWithAlert(ALERT_DECRYPT_ERROR, 'Server Finished verify_data mismatch')

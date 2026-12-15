@@ -99,8 +99,8 @@ export function candidateFamily (address) {
 }
 
 export function buildCandidatePair (local, remote, isControlling) {
-  const baseAddress = local.type === 'srflx' ? (local.baseAddress || local.raddr || local.address) : local.address
-  const basePort = local.type === 'srflx' ? (local.basePort || local.rport || local.port) : local.port
+  const baseAddress = local.baseAddress || local.raddr || local.address
+  const basePort = local.basePort ?? local.rport ?? local.port
   const g = isControlling ? local.priority : remote.priority
   const d = isControlling ? remote.priority : local.priority
   return {

@@ -735,4 +735,124 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
   prflxA.close()
   prflxB.close()
   assert.equal(clock.pendingCount(), 0)
+
+  // 3. Additional RFC 8445 edge cases: parseIceServers/formChecklist filters, close-during-gather/bind, forged MI & post-success controlled nomination
+  assert.deepEqual(parseIceServers(null), { stunServers: [], turnServers: [] })
+  assert.deepEqual(parseIceServers([null, { url: 'stun:203.0.113.5:3478' }, { urls: [123, 'stun:[bad', 'turn:[bad', 'turn:203.0.113.6'] }]), {
+    stunServers: [{ address: '203.0.113.5', port: 3478 }],
+    turnServers: []
+  })
+  assert.deepEqual(formChecklist(
+    [
+      { foundation: '1', protocol: 'tcp', priority: 100, address: '10.0.0.1', port: 5000, type: 'host' },
+      { foundation: '2', protocol: 'udp', priority: 100, address: '10.0.0.1', port: 5000, type: 'host' }
+    ],
+    [
+      { foundation: '3', protocol: 'tcp', priority: 100, address: '10.0.0.2', port: 5000, type: 'host' },
+      { foundation: '4', protocol: 'udp', priority: 100, address: '2001:db8::1', port: 5000, type: 'host' }
+    ],
+    true
+  ), [])
+
+  assert.throws(() => new IceAgent({ role: 'controlling' }), /TypeError/)
+  assert.throws(() => new IceAgent({ role: 'bogus', localUfrag: 'u', localPwd: 'p' }), /TypeError/)
+
+  let lateIceBind = null
+  let lateIceClosed = false
+  const raceIce = new IceAgent({
+    localUfrag: 'raceUfr0',
+    localPwd: 'racePwd00000000000000000',
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.bind = (_p, _a, cb) => { lateIceBind = cb }
+      s.close = () => { lateIceClosed = true }
+      return s
+    },
+    timers: clock
+  })
+  const gatherRace = raceIce.gatherCandidates()
+  raceIce.close()
+  lateIceBind()
+  assert.deepEqual(await gatherRace, [])
+  assert.equal(lateIceClosed, true)
+
+  // Close while STUN gather is in flight rejects pending gather cleanly
+  const hangGather = new IceAgent({
+    localUfrag: 'hangUfr0',
+    localPwd: 'hangPwd00000000000000000',
+    iceServers: [{ urls: 'stun:203.0.113.250:3478' }],
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.bind = (_p, _a, cb) => queueMicrotask(cb)
+      s.address = () => ({ address: '10.0.9.1', port: 44444, family: 'IPv4' })
+      s.send = () => {}
+      s.close = () => {}
+      return s
+    },
+    discoverAddresses: () => ['10.0.9.1'],
+    timers: clock
+  })
+  const hangP = hangGather.gatherCandidates()
+  await new Promise((resolve) => setImmediate(resolve))
+  hangGather.setRole('controlling')
+  hangGather.setRole('invalid-role')
+  hangGather.addRemoteCandidate(null)
+  hangGather.addRemoteCandidate({ protocol: 'tcp', address: '10.0.9.2', port: 9000 })
+  hangGather.selectedPeer = { address: '10.0.9.2', port: 9000 }
+  hangGather.sendToPeer(new Uint8Array([1, 2, 3]))
+  // Forged MI on STUN Binding Request is rejected
+  const forgedReq = encodeStun({
+    type: STUN_BINDING_REQUEST,
+    attributes: { username: 'hangUfr0:rem' },
+    integrityKey: 'wrongPassword00000000000'
+  })
+  assert.equal(hangGather.handlePacket(forgedReq, { address: '10.0.9.2', port: 9000 }), null)
+  assert.equal(hangGather.handlePacket(encodeStun({ type: STUN_BINDING_REQUEST }), { address: '10.0.9.2', port: 9000 }), null)
+  hangGather.close()
+  hangGather.close()
+  await hangP
+  assert.equal(hangGather.handlePacket(forgedReq, { address: '10.0.9.2', port: 9000 }), null)
+
+  // Default timers + external socket ownership + minimal remote candidate defaults + frozen foundation unfreezing + unknown/forged responses
+  const extSock = new EventEmitter()
+  extSock.send = () => {}
+  const extAgent = new IceAgent({ localUfrag: 'extUfrag', localPwd: 'extPassword0000000000000', socket: extSock })
+  await extAgent.ensureSocketBound()
+  extAgent.addLocalCandidate({ foundation: 'f1', component: 1, protocol: 'udp', priority: 2000, address: '10.8.0.1', port: 4000, type: 'host' })
+  extAgent.addLocalCandidate({ foundation: 'f6', component: 1, protocol: 'udp', priority: 1900, address: '2001:db8::1', port: 4000, type: 'host' })
+  extAgent.addRemoteCandidate({ address: '10.8.0.2', port: 5000 })
+  extAgent.addRemoteCandidate({ foundation: '1', address: '10.8.0.3', port: 5001 })
+  extAgent.addRemoteCandidate({ foundation: 'v6', address: '2001:db8::2', port: 5002 })
+  // Unknown txId and forged MI BindingResponse / ErrorResponse are ignored
+  assert.equal(extAgent.handlePacket(encodeStun({ type: STUN_BINDING_RESPONSE }), { address: '10.8.0.2', port: 5000 }), null)
+  assert.equal(extAgent.handlePacket(encodeStun({ type: STUN_BINDING_ERROR_RESPONSE, attributes: { errorCode: { code: 400 } } }), { address: '10.8.0.2', port: 5000 }), null)
+  // Incoming BindingRequest without PRIORITY attribute synthesizes prflx default priority
+  const noPrioReq = encodeStun({
+    type: STUN_BINDING_REQUEST,
+    attributes: { username: 'extUfrag:peerUfr' },
+    integrityKey: 'extPassword0000000000000'
+  })
+  assert.ok(extAgent.handlePacket(noPrioReq, { address: '10.8.0.9', port: 5999 }))
+  extAgent.close()
+
+  // Frozen foundation unfreezing in paceTick when primary pair times out
+  const fzAgent = new IceAgent({
+    localUfrag: 'fzUfrag0',
+    localPwd: 'fzPassword00000000000000',
+    remoteUfrag: 'fzRem000',
+    remotePwd: 'fzRemPassword00000000000',
+    taMs: 10,
+    rtoMs: 20,
+    maxRetransmits: 0,
+    socket: extSock,
+    timers: clock
+  })
+  fzAgent.sendUdp(new Uint8Array([0]), '10.8.0.2', 5000)
+  fzAgent.addLocalCandidate({ foundation: 'f1', component: 1, protocol: 'udp', priority: 2000, address: '10.8.0.1', port: 4000, type: 'host' })
+  fzAgent.addRemoteCandidate({ foundation: 'same', address: '10.8.0.2', port: 5000, priority: 2000 })
+  fzAgent.addRemoteCandidate({ foundation: 'same', address: '10.8.0.3', port: 5001, priority: 1000 })
+  clock.advance(25)
+  assert.equal(fzAgent.checklist[0].state, 'failed')
+  assert.equal(fzAgent.checklist[1].state, 'in-progress')
+  fzAgent.close()
 })
