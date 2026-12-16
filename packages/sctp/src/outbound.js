@@ -204,7 +204,6 @@ export class SctpOutboundController {
       this.#ctx.sendRawPacket(this.#handshakeChunk.vtag, [this.#handshakeChunk.chunk])
       this.#armHandshakeTimer()
     }, delay)
-    this.#handshakeTimer.unref()
   }
 
   #armRtxTimer () {
@@ -224,7 +223,6 @@ export class SctpOutboundController {
       if (unacked.length > 0) this.sendChunksBatched(unacked)
       this.#armRtxTimer()
     }, delay)
-    this.#rtxTimer.unref()
   }
 
   clearHandshakeTimer () {

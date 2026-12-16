@@ -22,7 +22,7 @@ using turn = new TurnClient({
   initialChannelNumber: 0x4000,
   sendPacket: null, // optional custom transport function (bytes, addr, port) => void
   createSocket: defaultCreateTurnSocket, // DI socket factory
-  timers: DEFAULT_TURN_TIMERS // DI clock ({ now, setTimeout, clearTimeout })
+  timers: DEFAULT_TURN_TIMERS // DI clock ({ now, setTimeout, clearTimeout }; timer handles expose { unref () {} })
 })
 ```
 - `await turn.allocate()` — Performs `Allocate` (automatically answering `401`/`438` digest challenges), schedules lifetime refresh, and resolves `{ relayedAddress, mappedAddress, lifetime }`.

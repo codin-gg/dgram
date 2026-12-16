@@ -31,7 +31,7 @@ using ice = new IceAgent({
   socket: null, // optional pre-bound UDP socket
   createSocket: defaultCreateIceSocket, // DI socket factory
   discoverAddresses: defaultDiscoverIceAddresses, // DI local IPv4 discovery
-  timers: DEFAULT_FULL_ICE_TIMERS, // DI clock ({ now, setTimeout, clearTimeout, setInterval, clearInterval })
+  timers: DEFAULT_FULL_ICE_TIMERS, // DI clock ({ now, setTimeout, clearTimeout, setInterval, clearInterval }; handles expose { unref () {} })
   onPeerSelected: (peer, pair) => {},
   onData: (bytes, rinfo) => {}
 })

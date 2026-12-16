@@ -140,7 +140,6 @@ export class FlightController {
       this.transmit(this.lastFlightSpecs, false)
       this.#scheduleRetransmit()
     }, delay)
-    this.retransmitTimer.unref()
   }
 
   retransmitOnDuplicate () {

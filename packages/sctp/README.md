@@ -25,7 +25,7 @@ using sctp = new SctpAssociation({
   maxReceiveChunks: 1024, // bounded receive buffer cap with deadlock-free eviction
   rtoMs: 200,
   maxRetransmits: 8,
-  timers: DEFAULT_SCTP_TIMERS, // DI clock ({ now, setTimeout, clearTimeout })
+  timers: DEFAULT_SCTP_TIMERS, // DI clock ({ now, setTimeout, clearTimeout }; timer handles expose { unref () {} })
   sendPacket: (sctpBytes) => dtls.send(sctpBytes)
 })
 

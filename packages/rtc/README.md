@@ -22,7 +22,7 @@ using pc = new RTCPeerConnection({
   aggressiveNomination: false,
   createSocket: defaultCreateSocket, // DI UDP socket factory
   discoverAddresses: defaultDiscoverAddresses, // DI local IPv4 list discovery
-  timers: DEFAULT_RTC_TIMERS // DI clock ({ now, setTimeout, clearTimeout, setInterval, clearInterval })
+  timers: DEFAULT_RTC_TIMERS // DI clock ({ now, setTimeout, clearTimeout, setInterval, clearInterval }; handles expose { unref () {} })
 })
 ```
 
@@ -61,7 +61,14 @@ using pc = new RTCPeerConnection({
     sock.close = () => {}
     return sock
   },
-  discoverAddresses: () => ['10.0.0.1']
+  discoverAddresses: () => ['10.0.0.1'],
+  timers: {
+    now: () => 1000,
+    setTimeout: () => ({ unref () {} }),
+    clearTimeout: () => {},
+    setInterval: () => ({ unref () {} }),
+    clearInterval: () => {}
+  }
 })
 ```
 

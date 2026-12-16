@@ -28,7 +28,7 @@ using dtls = new DtlsSession({
   retransmitTimeoutMs: 400,
   maxRetransmits: 6,
   requireCookie: true,
-  timers: DEFAULT_TIMERS // DI clock ({ now, setTimeout, clearTimeout })
+  timers: DEFAULT_TIMERS // DI clock ({ now, setTimeout, clearTimeout }; timer handles expose { unref () {} })
 })
 ```
 - `dtls.start()` — Initiates `ClientHello` when `role === 'client'` (or prepares `role === 'server'`).

@@ -267,7 +267,6 @@ export class RtcTransport {
     }
     sendProbe()
     this.#iceProbeTimer = this.timers.setInterval(sendProbe, 30)
-    this.#iceProbeTimer.unref()
   }
 
   stopIceProbing () {
