@@ -63,7 +63,7 @@ export class IceLiteAgent {
     }
     const transactionId = crypto.getRandomValues(new Uint8Array(12))
     const txKey = stunTxKey(transactionId)
-    if (!this.#pendingTxIds.has(txKey) && this.#pendingTxIds.size >= this.maxPendingTxIds) {
+    if (this.#pendingTxIds.size >= this.maxPendingTxIds) {
       const oldest = this.#pendingTxIds.values().next().value
       this.#pendingTxIds.delete(oldest)
     }

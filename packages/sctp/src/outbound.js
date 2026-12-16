@@ -10,7 +10,7 @@ export const DEFAULT_SCTP_TIMERS = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => {
     const handle = setTimeout(fn, ms)
-    handle?.unref?.()
+    handle.unref()
     return handle
   },
   clearTimeout: (handle) => clearTimeout(handle)
@@ -204,7 +204,7 @@ export class SctpOutboundController {
       this.#ctx.sendRawPacket(this.#handshakeChunk.vtag, [this.#handshakeChunk.chunk])
       this.#armHandshakeTimer()
     }, delay)
-    this.#handshakeTimer?.unref?.()
+    this.#handshakeTimer.unref()
   }
 
   #armRtxTimer () {
@@ -224,7 +224,7 @@ export class SctpOutboundController {
       if (unacked.length > 0) this.sendChunksBatched(unacked)
       this.#armRtxTimer()
     }, delay)
-    this.#rtxTimer?.unref?.()
+    this.#rtxTimer.unref()
   }
 
   clearHandshakeTimer () {

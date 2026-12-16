@@ -9,13 +9,13 @@ export const DEFAULT_FULL_ICE_TIMERS = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => {
     const h = setTimeout(fn, ms)
-    h?.unref?.()
+    h.unref()
     return h
   },
   clearTimeout: (h) => clearTimeout(h),
   setInterval: (fn, ms) => {
     const h = setInterval(fn, ms)
-    h?.unref?.()
+    h.unref()
     return h
   },
   clearInterval: (h) => clearInterval(h)

@@ -7,7 +7,7 @@ const OID_ECDSA_WITH_SHA256 = new Uint8Array([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce
 const OID_COMMON_NAME = new Uint8Array([0x06, 0x03, 0x55, 0x04, 0x03])
 const textEncoder = new TextEncoder()
 
-function encodeDerLength (len) {
+export function encodeDerLength (len) {
   if (len < 0x80) return new Uint8Array([len])
   if (len <= 0xff) return new Uint8Array([0x81, len])
   return new Uint8Array([0x82, (len >>> 8) & 0xff, len & 0xff])
@@ -25,7 +25,7 @@ function derSet (items) {
   return derWrap(0x31, concatBytes(items))
 }
 
-function derInteger (positiveBytes) {
+export function derInteger (positiveBytes) {
   let start = 0
   while (start < positiveBytes.byteLength - 1 && positiveBytes[start] === 0 && (positiveBytes[start + 1] & 0x80) === 0) {
     start++

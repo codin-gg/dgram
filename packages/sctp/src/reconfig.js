@@ -177,6 +177,6 @@ export class SctpReconfigController {
       this.#ctx.sendChunks([this.#inFlightReq.chunk])
       this.#armTimer()
     }, delay)
-    this.#reconfigTimer?.unref?.()
+    this.#reconfigTimer.unref()
   }
 }

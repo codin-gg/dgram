@@ -4,7 +4,7 @@ export const DEFAULT_TURN_TIMERS = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => {
     const h = setTimeout(fn, ms)
-    h?.unref?.()
+    h.unref()
     return h
   },
   clearTimeout: (h) => clearTimeout(h)

@@ -10,14 +10,16 @@ for (let i = 0; i < 256; i++) {
 
 export const STUN_FINGERPRINT_XOR = 0x5354554e
 
-export function crc32 (bytes) {
+export function crc32 (...chunks) {
   let crc = 0xffffffff
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8)
+  for (const bytes of chunks) {
+    for (let i = 0; i < bytes.byteLength; i++) {
+      crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8)
+    }
   }
   return (crc ^ 0xffffffff) >>> 0
 }
 
-export function stunFingerprint (bytes) {
-  return (crc32(bytes) ^ STUN_FINGERPRINT_XOR) >>> 0
+export function stunFingerprint (...chunks) {
+  return (crc32(...chunks) ^ STUN_FINGERPRINT_XOR) >>> 0
 }

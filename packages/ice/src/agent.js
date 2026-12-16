@@ -189,7 +189,7 @@ export class IceAgent extends EventEmitter {
     this.#paceTick()
     if (this.state !== 'closed' && this.state !== 'completed') {
       this.#taTimer = this.timers.setInterval(() => this.#paceTick(), this.taMs)
-      this.#taTimer?.unref?.()
+      this.#taTimer.unref()
     }
   }
 

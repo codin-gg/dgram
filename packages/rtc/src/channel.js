@@ -5,7 +5,7 @@ export class RTCDataChannel extends EventTarget {
   #lastBufferedAmount = 0
   #handlers = new Map()
 
-  constructor (ops, label, options = {}, registerController = null) {
+  constructor (ops, label, options = {}, registerController) {
     super()
     const {
       ordered = true,
@@ -35,7 +35,7 @@ export class RTCDataChannel extends EventTarget {
     this.binaryType = 'arraybuffer'
     this.bufferedAmountLowThreshold = 0
 
-    registerController?.({
+    registerController({
       assignId: (streamId) => { this.id = streamId },
       markOpen: () => this.#markOpen(),
       markClosed: () => this.#markClosed(),

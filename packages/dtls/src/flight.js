@@ -11,7 +11,7 @@ export const DEFAULT_TIMERS = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => {
     const handle = setTimeout(fn, ms)
-    handle?.unref?.()
+    handle.unref()
     return handle
   },
   clearTimeout: (handle) => clearTimeout(handle)
@@ -47,7 +47,7 @@ export class FlightController {
   #onFail
   #getWriteMaterial
 
-  constructor (session, onFail = null, getWriteMaterial = null) {
+  constructor (session, onFail, getWriteMaterial) {
     this.session = session
     this.#onFail = onFail
     this.#getWriteMaterial = getWriteMaterial
@@ -133,14 +133,14 @@ export class FlightController {
     this.retransmitTimer = this.session.timers.setTimeout(() => {
       if (this.session.state !== 'handshaking' || !this.lastFlightSpecs) return
       if (this.retransmitCount >= this.session.maxRetransmits) {
-        this.#onFail?.(new Error('DTLS handshake timed out after max retransmits'))
+        this.#onFail(new Error('DTLS handshake timed out after max retransmits'))
         return
       }
       this.retransmitCount++
       this.transmit(this.lastFlightSpecs, false)
       this.#scheduleRetransmit()
     }, delay)
-    this.retransmitTimer?.unref?.()
+    this.retransmitTimer.unref()
   }
 
   retransmitOnDuplicate () {

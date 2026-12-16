@@ -57,7 +57,7 @@ export class RtcTransport {
         onData: (msg, rinfo) => this.#onPayloadPacket(msg, rinfo)
       })
       this.ice.on('statechange', (state) => {
-        if (state === 'failed') this.onIceFailed?.()
+        if (state === 'failed') this.onIceFailed()
       })
     } else {
       this.ice = new IceLiteAgent({
@@ -168,16 +168,16 @@ export class RtcTransport {
 
     for (const sid of reservedStreams) this.sctp.reserveStreamId(sid)
     this.#callbacks = callbacks
-    callbacks.onInitSctp?.(this.sctp)
+    callbacks.onInitSctp(this.sctp)
 
     this.dtls.on('connect', () => {
       if (this.dtls.srtpProfile && !this.srtp) {
         this.srtp = SrtpSession.fromDtls(this.dtls, { timers: this.timers })
         for (const pkt of this.#earlyRtpPackets.splice(0)) this.#handleSrtpPacket(pkt)
       }
-      if (isDtlsClient) this.sctp?.start()
+      if (isDtlsClient) this.sctp.start()
     })
-    this.dtls.on('message', (sctpBytes) => this.sctp?.handlePacket(sctpBytes))
+    this.dtls.on('message', (sctpBytes) => this.sctp.handlePacket(sctpBytes))
     this.dtls.on('error', callbacks.onError)
     this.dtls.on('close', callbacks.onDtlsClose)
 
@@ -239,10 +239,10 @@ export class RtcTransport {
     }
     if (isRtcpPacket(msg)) {
       const plain = this.srtp.unprotectRtcp(msg)
-      if (plain) this.#callbacks.onRtcp?.(plain)
+      if (plain) this.#callbacks.onRtcp(plain)
     } else {
       const plain = this.srtp.unprotectRtp(msg)
-      if (plain) this.#callbacks.onRtp?.(plain)
+      if (plain) this.#callbacks.onRtp(plain)
     }
   }
 
@@ -267,7 +267,7 @@ export class RtcTransport {
     }
     sendProbe()
     this.#iceProbeTimer = this.timers.setInterval(sendProbe, 30)
-    this.#iceProbeTimer?.unref?.()
+    this.#iceProbeTimer.unref()
   }
 
   stopIceProbing () {

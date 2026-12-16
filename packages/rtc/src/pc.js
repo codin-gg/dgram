@@ -211,7 +211,7 @@ export class RTCPeerConnection extends EventTarget {
   close () {
     if (this.signalingState === 'closed') return
     this.#channels.closeAll()
-    this.#transport.close()
+    this.#transport[Symbol.dispose]()
     this.signalingState = 'closed'
     this.iceConnectionState = 'closed'
     this.#setConnectionState('closed')
@@ -235,7 +235,7 @@ export class RTCPeerConnection extends EventTarget {
 
     this.#transport.startProtocols({
       dtlsRole,
-      isOfferer: this.localDescription?.type === 'offer',
+      isOfferer: this.localDescription.type === 'offer',
       certificate: this.#cert,
       remoteFingerprint: this.#remoteParsed.fingerprint.value,
       localSctpPort: this.#localParsed.sctpPort || 5000,
@@ -252,7 +252,7 @@ export class RTCPeerConnection extends EventTarget {
           if (this.signalingState !== 'closed') this.close()
         },
         onSctpConnect: () => {
-          if (this.sctp) this.sctp.state = 'connected'
+          this.sctp.state = 'connected'
           this.#setIceConnectionState('connected')
           this.#setConnectionState('connected')
           this.#channels.onSctpConnect()

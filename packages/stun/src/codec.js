@@ -26,6 +26,7 @@ export const ATTR_ICE_CONTROLLING = 0x802a
 
 const textEncoder = new TextEncoder()
 const textDecoder = new TextDecoder()
+const LEN_SCRATCH = new Uint8Array(2)
 
 export function pad4 (len) {
   return (len + 3) & ~3
@@ -141,10 +142,6 @@ export function encodeStun (options) {
     fingerprint = true
   } = options
 
-  if (transactionId.byteLength !== 12) {
-    throw new TypeError('STUN transactionId must be exactly 12 bytes')
-  }
-
   const tlvs = []
   if (attributes.username !== undefined) {
     tlvs.push(encodeStunTlv(ATTR_USERNAME, textEncoder.encode(attributes.username)))
@@ -182,10 +179,15 @@ export function verifyMessageIntegrity (packet, integrityKey, miOffset) {
   const attrLen = (packet[miOffset + 2] << 8) | packet[miOffset + 3]
   if (attrType !== ATTR_MESSAGE_INTEGRITY || attrLen !== 20) return false
 
-  const prefix = new Uint8Array(packet.subarray(0, miOffset))
-  new DataView(prefix.buffer).setUint16(2, (miOffset - STUN_HEADER_LENGTH) + 24, false)
+  const adjustedLen = (miOffset - STUN_HEADER_LENGTH) + 24
+  LEN_SCRATCH[0] = (adjustedLen >>> 8) & 0xff
+  LEN_SCRATCH[1] = adjustedLen & 0xff
 
-  const expected = crypto.createHmac('sha1', integrityKey).update(prefix).digest()
+  const expected = crypto.createHmac('sha1', integrityKey)
+    .update(packet.subarray(0, 2))
+    .update(LEN_SCRATCH)
+    .update(packet.subarray(4, miOffset))
+    .digest()
   const actual = packet.subarray(miOffset + 4, miOffset + 24)
   return crypto.timingSafeEqual(expected, actual)
 }
@@ -220,9 +222,10 @@ export function decodeStunFrame (input, options = {}, onAttribute) {
     } else if (attrType === ATTR_FINGERPRINT && attrLen === 4) {
       hasFingerprint = true
       const actualFp = dv.getUint32(valueStart, false)
-      const prefix = new Uint8Array(buf.subarray(0, offset))
-      new DataView(prefix.buffer).setUint16(2, (offset - STUN_HEADER_LENGTH) + 8, false)
-      fingerprintValid = actualFp === stunFingerprint(prefix)
+      const adjustedLen = (offset - STUN_HEADER_LENGTH) + 8
+      LEN_SCRATCH[0] = (adjustedLen >>> 8) & 0xff
+      LEN_SCRATCH[1] = adjustedLen & 0xff
+      fingerprintValid = actualFp === stunFingerprint(buf.subarray(0, 2), LEN_SCRATCH, buf.subarray(4, offset))
       attributes.fingerprint = actualFp
     } else {
       onAttribute(attrType, val, dv, valueStart, transactionId, attributes)

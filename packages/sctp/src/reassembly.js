@@ -102,11 +102,6 @@ export class SctpReassembler {
 
     for (const startTsn of this.messageStarts) {
       const startChunk = this.receivedChunks.get(startTsn)
-      if (!startChunk) {
-        this.messageStarts.delete(startTsn)
-        continue
-      }
-
       const parts = [startChunk]
       let complete = startChunk.end
       let curTsn = startTsn
@@ -179,14 +174,12 @@ export class SctpReassembler {
     for (const tsn of this.receivedChunks.keys()) {
       if (!tsnLte(tsn, this.cumulativeTsnAck)) {
         const d = (tsn - this.cumulativeTsnAck) >>> 0
-        if (d >= 1 && d <= 0xffff) offsets.push(d)
+        if (d <= 0xffff) offsets.push(d)
       }
     }
     for (const tsn of this.deliveredAboveCumAck) {
-      if (!tsnLte(tsn, this.cumulativeTsnAck)) {
-        const d = (tsn - this.cumulativeTsnAck) >>> 0
-        if (d >= 1 && d <= 0xffff) offsets.push(d)
-      }
+      const d = (tsn - this.cumulativeTsnAck) >>> 0
+      if (d <= 0xffff) offsets.push(d)
     }
     offsets.sort((a, b) => a - b)
 
@@ -195,7 +188,7 @@ export class SctpReassembler {
       const last = gapAckBlocks[gapAckBlocks.length - 1]
       if (!last || d > last[1] + 1) {
         gapAckBlocks.push([d, d])
-      } else if (d === last[1] + 1) {
+      } else {
         last[1] = d
       }
     }

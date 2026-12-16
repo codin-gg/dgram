@@ -61,10 +61,6 @@ export function encodeTurnMessage (options) {
     fingerprint = true
   } = options
 
-  if (transactionId.byteLength !== 12) {
-    throw new TypeError('STUN/TURN transactionId must be exactly 12 bytes')
-  }
-
   const tlvs = []
   if (attributes.username !== undefined) tlvs.push(encodeStunTlv(ATTR_USERNAME, textEncoder.encode(attributes.username)))
   if (attributes.realm !== undefined) tlvs.push(encodeStunTlv(ATTR_REALM, textEncoder.encode(attributes.realm)))
