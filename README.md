@@ -57,12 +57,13 @@ await pc.setLocalDescription(offer)
 | **Install & CI Footprint** | **`0` deps, pure ESM, `0` native builds** | C++ prebuilds / `node-gyp` / CMake | ~45k LOC TypeScript + npm deps | Pure JS (TCP only) |
 | **Browser P2P Wire Interop** | **Yes** (Chrome, Firefox, Safari) | Yes | Yes | No (requires server; no P2P NAT punch) |
 | **Unordered / Unreliable UDP Semantics** | **Yes** (`{ ordered: false }`, zero TCP HOL blocking) | Yes | Yes | No (TCP head-of-line blocking) |
+| **Standalone Protocol Layers** | **Yes** (`sdp`, `stun`, `turn`, `ice`, `dtls`, `srtp`, `sctp`, `rtc`) | No (monolithic native binding) | Partial (monorepo internals) | N/A |
 | **Deterministic In-Memory Unit Testing** | **Yes** (`< 2ms`, fake clocks, `0` OS sockets) | No (real OS threads & sockets) | Partial | No (TCP loopback) |
 | **Audio / Video Codec Transcoding & High-Density SFU (`>1k` peers)** | **No** (raw SRTP/Opus packet relay only) | Yes (`libwebrtc` / C++ throughput) | Partial (JS RTP/VP8) | N/A |
 
 ### Choose `@dgram/*` when:
-- **You hate `node-gyp` and broken C++ prebuilds** breaking Alpine containers, Windows/macOS runners, serverless workers, or new Node.js majors just to speak `RTCDataChannel`.
-- **You are testing WebRTC protocols in CI** and want full DTLS 1.2 + SCTP + ICE state-machine tests running deterministically in `< 2ms` in memory (plus headless browser verification) instead of spinning up 6 Playwright browser tabs.
+- **You want zero `node-gyp` and zero C++ prebuild fragility** across Alpine containers, Windows/macOS/Linux CI runners, serverless workers, and new Node.js majors just to speak `RTCDataChannel` or DTLS-SRTP.
+- **You are testing WebRTC protocols in CI** and want full DTLS 1.2 + SCTP + ICE state-machine tests running deterministically in `< 2ms` in memory (plus headless browser verification) instead of spinning up multi-tab Playwright fleets.
 - **You are building CLI peers, headless bots, MCP/agent bridges, or IoT gateways** that punch through NATs via STUN/TURN (`@dgram/ice`, `@dgram/turn`) to talk directly P2P with browsers.
 - **You only need a single protocol layer** — e.g. standalone `@dgram/stun`, `@dgram/turn`, `@dgram/dtls`, `@dgram/srtp`, or userland `@dgram/sctp` over custom datagram transports.
 
@@ -72,9 +73,9 @@ await pc.setLocalDescription(offer)
 - **Both endpoints already talk to a central HTTP server and don't care about TCP head-of-line blocking:** use standard WebSockets.
 
 
-## When to Use `@dgram/*` (and Runnable Examples)
+## Runnable Examples
 
-Choose `@dgram/*` when you want direct, auditable WebRTC DataChannels, custom UDP transports, deterministic protocol tests, or lightweight encrypted Opus/RTP packet bridges in Node.js without pulling in a 50+ MB C++/Rust native addon:
+Each example is a self-contained script demonstrating a distinct `@dgram/*` workload without native addons:
 
 - **Node-to-Node UDP DataChannels & CLI/Agent Peers:** Zero-build P2P messaging, binary telemetry, and pre-negotiated control streams over `node:dgram` — see [`examples/01-loopback-datachannel.js`](./examples/01-loopback-datachannel.js).
 - **Browser-to-CLI / Local Devtools & IoT Gateways:** Stream low-latency browser `RTCDataChannel` messages directly into a Node.js process over Full ICE (`@dgram/ice`) without WebSocket TCP head-of-line blocking — see [`examples/02-browser-to-terminal.js`](./examples/02-browser-to-terminal.js).
@@ -96,7 +97,7 @@ node examples/04-opus-srtp-bridge.js
 - **Modern ES2026 Encapsulation:** Pure `Uint8Array`/`DataView` wire buffers (zero `node:buffer`), ES2025 Iterator Helpers, real `#private` fields and methods (including DTLS/SRTP key material), `Promise.withResolvers()`, and `using` (`[Symbol.dispose]()`) on all lifecycle classes (`IceLiteAgent`, `TurnClient`, `IceAgent`, `DtlsSession`, `SrtpSession`, `SctpAssociation`, `RTCDataChannel`, `RTCPeerConnection`).
 - **Deterministic Dependency Injection (`0ms` Sleeps):** Sockets (`createSocket`), network interface discovery (`discoverAddresses`), and clocks (`timers`) are injectable across every stateful class, allowing unit and chaos suites to simulate NATs, blackholes, packet loss, and exponential RTO backoff in milliseconds without real wall-clock timers.
 - **Multi-Tier Verification:**
-  - Deterministic unit & wire-vector tests (`>= 95%` line/function and `>= 90%` branch coverage across all packages).
+  - Deterministic unit & wire-vector tests (`100%` line/function and `>= 98%` branch coverage across all packages).
   - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`yieldx -p 2 test/*.fuzz.js`, `571` permutations).
   - Live wire-interop tests against real headless Chromium (`ice-lite` Browser/Node Offers and `{ iceMode: 'full' }` Full ICE, dynamic + negotiated channels, 64 KiB fragmented binary transfers).
 
@@ -119,7 +120,7 @@ node examples/04-opus-srtp-bridge.js
 # Lint with neostandard (ES2026)
 npm run lint
 
-# Run unit & in-memory wire suite with >=95% line/function & >=90% branch coverage gate
+# Run unit & in-memory wire suite with 100% line/function & >=98% branch coverage gate
 npm run test
 
 # Run seeded yieldx codec-mutation & adversarial network chaos fuzzers ("yieldx -p 2 test/*.fuzz.js")
