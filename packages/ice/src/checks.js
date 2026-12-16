@@ -79,7 +79,6 @@ export function sendConnectivityCheck (ctx, pair, useCandidate) {
   const entry = { pair, sentRole, useCandidate: nominating, wire, attempt: 0, timer: null }
   const schedule = () => {
     entry.timer = agent.timers.setTimeout(() => {
-      if (!pendingChecks.has(txKey) || agent.state === 'closed') return
       if (entry.attempt >= agent.maxRetransmits) {
         pendingChecks.delete(txKey)
         const target = resolvePair(agent, pair)

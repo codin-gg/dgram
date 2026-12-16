@@ -37,6 +37,7 @@ import {
   encodeDataChannelAck,
   encodeDataChannelOpen,
   encodeDataChunk,
+  encodeInitChunk,
   encodeOutgoingSsnResetChunk,
   encodeSackChunk,
   encodeSctpPacket,
@@ -731,6 +732,11 @@ test('@dgram/sctp deterministic fake-timer RTO recovery, deferred stream reset, 
   let initWire = null
   const tmpInit = new SctpAssociation({ sendPacket: (p) => { initWire = p } })
   tmpInit.start()
+  // While tmpInit is in 'cookie-wait', send INIT-ACK with wrong verificationTag and INIT-ACK without stateCookie
+  const cookieLessAck = encodeInitChunk({ isAck: true, initiateTag: 77, initialTsn: 1, stateCookie: null })
+  tmpInit.handlePacket(encodeSctpPacket({ verificationTag: tmpInit.localTag ^ 1, chunks: [cookieLessAck] }))
+  tmpInit.handlePacket(encodeSctpPacket({ verificationTag: tmpInit.localTag, chunks: [cookieLessAck] }))
+  assert.equal(tmpInit.state, 'cookie-wait')
   const initChunkBytes = initWire.subarray(12)
   guardAssoc.handlePacket(encodeSctpPacket({ verificationTag: 123, chunks: [initChunkBytes] }))
   guardAssoc.handlePacket(encodeSctpPacket({ verificationTag: guardAssoc.localTag, chunks: [wrapChunk(CHUNK_COOKIE_ECHO, 0, new Uint8Array(48))] }))

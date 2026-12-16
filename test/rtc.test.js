@@ -496,10 +496,11 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
     getBufferedAmount: () => 0
   }
   const midHandshakeDc = reg.create('mid-hs')
-  midHandshakeDc.close() // closes while sctp exists but state !== 'established'
+  midHandshakeDc.close() // closes while sctp exists but state !== 'established' (remains in #byStream as 'closed')
   assert.equal(midHandshakeDc.readyState, 'closed')
 
   mockSctp.state = 'established'
+  reg.onSctpMessage({ streamId: 4, ppid: PPID_BINARY, payload: new Uint8Array([9]) }) // ignored because readyState === 'closed' (channel.js:102)
   const negAutoOpen = reg.create('neg-auto', { negotiated: true, id: 8 })
   // Deliver message while negotiated channel is still 'connecting' (before microtask markOpen) -> auto-opens!
   reg.onSctpMessage({ streamId: 8, ppid: PPID_BINARY, payload: new Uint8Array([1, 2]) })
@@ -645,4 +646,39 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
   await activeOfferPc.setRemoteDescription(pa)
   pump()
   assert.equal(activeOfferPc.connectionState, 'connected')
+
+  // Offer with empty `a=mid:` (falls back to '0'), remote Answer with `a=setup:active` against `actpass` Offer (dtlsRole = 'server'),
+  // and pre-latched IceLite selectedPeer before setLocalDescription(answer) (iceConnectionState = 'connected')
+  using actpassSrvPc = new RTCPeerConnection({
+    certificate: certA,
+    createSocket: createVirtualSocket('10.10.0.93'),
+    discoverAddresses: () => ['10.10.0.93'],
+    timers: fakeTimers
+  })
+  using preLatchedAnsPc = new RTCPeerConnection({
+    certificate: certB,
+    createSocket: createVirtualSocket('10.10.0.94'),
+    discoverAddresses: () => ['10.10.0.94'],
+    timers: fakeTimers
+  })
+  const emptyMidOffer = (await actpassSrvPc.createOffer()).sdp.replace('a=mid:0', 'a=mid:')
+  await actpassSrvPc.setLocalDescription({ type: 'offer', sdp: emptyMidOffer })
+  await preLatchedAnsPc.setRemoteDescription({ type: 'offer', sdp: emptyMidOffer })
+  const parsed93 = parseSdp(emptyMidOffer)
+  const rawAns94 = await preLatchedAnsPc.createAnswer()
+  assert.ok(rawAns94.sdp.includes('a=mid:0'))
+  const parsed94 = parseSdp(rawAns94.sdp)
+  // Pre-latch selectedPeer on preLatchedAnsPc's bound socket BEFORE preLatchedAnsPc.setLocalDescription!
+  const sock94 = bus.entries().find(([ep]) => ep.startsWith('10.10.0.94:'))[1]
+  sock94.emit('message', encodeStun({
+    type: STUN_BINDING_REQUEST,
+    attributes: { username: `${parsed94.iceUfrag}:${parsed93.iceUfrag}`, useCandidate: true },
+    integrityKey: parsed94.icePwd,
+    fingerprint: true
+  }), { address: '10.10.0.93', port: parsed93.candidates[0].port })
+  const activeAnsSdp = rawAns94.sdp.replace('a=setup:passive', 'a=setup:active')
+  await preLatchedAnsPc.setLocalDescription({ type: 'answer', sdp: activeAnsSdp })
+  await actpassSrvPc.setRemoteDescription({ type: 'answer', sdp: activeAnsSdp })
+  pump()
+  assert.equal(actpassSrvPc.connectionState, 'connected')
 })

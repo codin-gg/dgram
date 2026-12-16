@@ -216,7 +216,6 @@ export class RtcTransport {
   }
 
   #onPayloadPacket (msg, rinfo) {
-    if (this.closed) return
     const kind = classifyPacket(msg)
     if (kind === 'dtls') {
       if (!this.remoteEndpoint || this.ice.selectedPeer === null) {

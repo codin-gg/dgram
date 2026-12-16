@@ -558,7 +558,11 @@ test('@dgram/turn TurnClient virtual socket DI, error responses, timeouts, forge
   // 4. Channel refresh failure error emission, re-bind timer replacement, IPv6/single permission, lifetime=0 & guard branches
   const defClient = new TurnClient({ server: 'turn:127.0.0.1:3478', username: 'u', password: 'p' })
   assert.equal(defClient.handlePacket(null), null)
+  defClient.sendToPeer({ address: '192.0.2.1', port: 9000 }, new Uint8Array([1]).buffer) // socket === null no-op + ArrayBuffer DATA
+  defClient.socket = { send () { throw new Error('send err') }, close () { throw new Error('close err') } }
+  defClient.sendToPeer({ address: '192.0.2.1', port: 9000 }, new Uint8Array([1])) // throwing socket.send swallowed
   defClient.close()
+  defClient.sendToPeer({ address: '192.0.2.1', port: 9000 }, new Uint8Array([1])) // closed #sendRaw early return
   assert.equal(defClient.handlePacket(new Uint8Array([0x40, 0x00, 0x00, 0x00])), null)
 
   await assert.rejects(() => bindTurnSocket(() => {

@@ -902,10 +902,7 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout ex
       srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 1n, fragment: certHs.unfragmentedBytes }))
       srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 2n, fragment: ckeHs.unfragmentedBytes }))
       srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, sequenceNumber: 3n, fragment: cvHs.unfragmentedBytes }))
-      srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_CHANGE_CIPHER_SPEC, sequenceNumber: 4n, fragment: new Uint8Array([1]) }))
-      // Corrupt epoch-1 record first (covers openRecord -> null in #processEpoch1Record)
-      srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, epoch: 1, sequenceNumber: 0n, fragment: new Uint8Array(32) }))
-      // Valid AEAD-sealed Finished with wrong 12-byte verify_data!
+      // Buffer bad Finished + a 2nd epoch-1 record BEFORE ChangeCipherSpec so #drainPendingEpoch1 breaks on state === 'failed'!
       const badFinHs = sliceHandshakeMessage({ msgType: HS_FINISHED, messageSeq: 4, body: new Uint8Array(12).fill(0xaa) })
       srvOut = []
       srv.handlePacket(sealRecord({
@@ -916,6 +913,8 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout ex
         writeKey: keys.clientWriteKey,
         writeIv: keys.clientWriteIv
       }))
+      srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, epoch: 1, sequenceNumber: 2n, fragment: new Uint8Array(32) }))
+      srv.handlePacket(serializePlaintextRecord({ contentType: CONTENT_CHANGE_CIPHER_SPEC, sequenceNumber: 4n, fragment: new Uint8Array([1]) }))
       assert.equal(srv.state, 'failed')
       assert.ok(srvOut.length >= 1) // Encrypted fatal alert emitted!
     } else {
@@ -941,6 +940,8 @@ test('@dgram/dtls rejects tampered remote SDP fingerprint, fake-timer timeout ex
       const keys = deriveKeyBlock(master, sRand, cRand)
 
       cli.handlePacket(serializePlaintextRecord({ contentType: CONTENT_CHANGE_CIPHER_SPEC, sequenceNumber: 4n, fragment: new Uint8Array([1]) }))
+      // Corrupt epoch-1 record after CCS (covers direct #processEpoch1Record openRecord -> null)
+      cli.handlePacket(serializePlaintextRecord({ contentType: CONTENT_HANDSHAKE, epoch: 1, sequenceNumber: 99n, fragment: new Uint8Array(32) }))
       const badSrvFin = sliceHandshakeMessage({ msgType: HS_FINISHED, messageSeq: 4, body: new Uint8Array(12).fill(0xbb) })
       cli.handlePacket(sealRecord({
         contentType: CONTENT_HANDSHAKE,

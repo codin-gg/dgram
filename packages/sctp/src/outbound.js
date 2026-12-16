@@ -195,7 +195,6 @@ export class SctpOutboundController {
   #armHandshakeTimer () {
     const delay = this.assoc.rtoMs * Math.min(8, 1 << this.#handshakeRetries)
     this.#handshakeTimer = this.assoc.timers.setTimeout(() => {
-      if (!this.#handshakeChunk || this.assoc.state === 'established' || this.assoc.state === 'closed') return
       if (this.#handshakeRetries >= this.assoc.maxRetransmits) {
         this.#ctx.failTimeout('SCTP association handshake timed out')
         return
@@ -210,7 +209,6 @@ export class SctpOutboundController {
     this.clearRtxTimer()
     const delay = this.assoc.rtoMs * Math.min(8, 1 << this.#rtxRetries)
     this.#rtxTimer = this.assoc.timers.setTimeout(() => {
-      if (this.assoc.state !== 'established' || this.inFlight.size === 0) return
       if (this.#rtxRetries >= this.assoc.maxRetransmits) {
         this.#ctx.failTimeout('SCTP data retransmission timed out')
         return

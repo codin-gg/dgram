@@ -40,7 +40,6 @@ export function defaultDiscoverIceAddresses () {
   const addrs = ['127.0.0.1']
   const nets = os.networkInterfaces()
   for (const list of Object.values(nets)) {
-    if (!list) continue
     for (const info of list) {
       if (info.family === 'IPv4' && !info.internal && !addrs.includes(info.address)) {
         addrs.push(info.address)
@@ -67,7 +66,7 @@ export function bindIceSocket (createSocket, onMessage) {
   return promise
 }
 
-export function queryStunBinding ({ server, sendUdp, timers, rtoMs, maxRetransmits, pendingStun, isClosed }) {
+export function queryStunBinding ({ server, sendUdp, timers, rtoMs, maxRetransmits, pendingStun }) {
   const { promise, resolve, reject } = Promise.withResolvers()
   const transactionId = crypto.getRandomValues(new Uint8Array(12))
   const txKey = stunTxKey(transactionId)
@@ -76,7 +75,6 @@ export function queryStunBinding ({ server, sendUdp, timers, rtoMs, maxRetransmi
 
   const schedule = () => {
     entry.timer = timers.setTimeout(() => {
-      if (!pendingStun.has(txKey) || isClosed()) return
       if (entry.attempt >= maxRetransmits) {
         pendingStun.delete(txKey)
         reject(new Error(`STUN gather timed out for ${server.address}:${server.port}`))
@@ -132,8 +130,7 @@ export async function gatherAgentCandidates (ctx) {
           timers: agent.timers,
           rtoMs: agent.rtoMs,
           maxRetransmits: Math.min(2, agent.maxRetransmits),
-          pendingStun: pendingGather,
-          isClosed: () => agent.state === 'closed'
+          pendingStun: pendingGather
         }).then((mapped) => {
           if (!mapped || agent.state === 'closed') return
           agent.addLocalCandidate({

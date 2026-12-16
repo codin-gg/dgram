@@ -200,7 +200,7 @@ export class IceAgent extends EventEmitter {
   }
 
   #paceTick () {
-    if (this.state === 'closed' || this.state === 'completed') return this.stopChecks()
+    if (this.state === 'completed') return this.stopChecks()
     let pair = null
     while (this.triggeredQueue.length > 0 && !pair) {
       const next = this.triggeredQueue.shift()

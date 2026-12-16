@@ -131,7 +131,6 @@ export class FlightController {
     this.clearRetransmit()
     const delay = this.session.retransmitTimeoutMs * Math.min(8, 1 << this.retransmitCount)
     this.retransmitTimer = this.session.timers.setTimeout(() => {
-      if (this.session.state !== 'handshaking' || !this.lastFlightSpecs) return
       if (this.retransmitCount >= this.session.maxRetransmits) {
         this.#onFail(new Error('DTLS handshake timed out after max retransmits'))
         return

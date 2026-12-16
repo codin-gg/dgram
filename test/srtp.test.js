@@ -434,6 +434,8 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
   assert.equal(parseRtpHeader(rewrittenA).marker, false)
   const rewrittenB = rewriteRtpHeader(rewrittenA, { payloadType: 96 })
   assert.equal(parseRtpHeader(rewrittenB).payloadType, 96)
+  const rewrittenC = rewriteRtpHeader(rewrittenB, { marker: true })
+  assert.equal(parseRtpHeader(rewrittenC).marker, true)
   assert.deepEqual(encodeRtpPacket().subarray(0, 2), new Uint8Array([0x80, 111]))
 
   const cmKeys = deriveSrtpSessionKeys(SRTP_AES128_CM_HMAC_SHA1_80, new Uint8Array(16), new Uint8Array(14))

@@ -5,6 +5,7 @@ import {
   DEFAULT_FULL_ICE_TIMERS,
   IceAgent,
   MAX_PENDING_ICE_CHECKS,
+  bindIceSocket,
   candidateFamily,
   candidateTypePreference,
   computeFoundation,
@@ -769,7 +770,7 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
     createSocket: () => {
       const s = new EventEmitter()
       s.bind = (_p, _a, cb) => { lateIceBind = cb }
-      s.close = () => { lateIceClosed = true }
+      s.close = () => { lateIceClosed = true; throw new Error('close err') }
       return s
     },
     timers: clock
@@ -1065,8 +1066,8 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
       const cands = await turnGatherAgent.gatherCandidates()
       assert.equal(cands.length, 1)
       assert.equal(cands[0].raddr, '127.0.0.1')
-      // Add a host candidate too so checklist has BOTH host and relay pairs when viaTurn packet arrives!
-      turnGatherAgent.addLocalCandidate({ foundation: 'h1', component: 1, protocol: 'udp', priority: 9000, address: '127.0.0.1', port: 45000, type: 'host' })
+      // Add a high-priority host candidate so checklist checks host pair (getRelayTurn -> null) before relay pair!
+      turnGatherAgent.addLocalCandidate({ foundation: 'h1', component: 1, protocol: 'udp', priority: computeIcePriority('host'), address: '127.0.0.1', port: 45000, type: 'host' })
       turnGatherAgent.setRemoteCredentials({ remoteUfrag: 'remU', remotePwd: 'remPassword0000000000000' })
       turnGatherAgent.addRemoteCandidate({ address: '198.51.100.77', port: 7777 })
       const turn = turnGatherAgent.turnClients[0]
@@ -1100,10 +1101,23 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
     }
   }
 
-  // IPv6 pair selection & throwing socket.send guard
+  // IPv6 pair selection, bindIceSocket close-throw error guard, checklist maxPairs eviction resolvePair fallback,
+  // direct BindingResponse same-vs-different frozen foundation unfreezing, & post-completed error response paceTick stop
+  await assert.rejects(() => bindIceSocket(() => {
+    const s = new EventEmitter()
+    s.close = () => { throw new Error('close boom') }
+    s.bind = () => queueMicrotask(() => s.emit('error', new Error('bind boom')))
+    return s
+  }, () => {}), /bind boom/)
+
+  let v6SentCnt = 0
+  let v6LastWire = null
   const throwSock = Object.assign(new EventEmitter(), {
     type: 'udp6',
-    send: () => { throw new Error('EHOSTUNREACH') },
+    send: (bytes) => {
+      v6LastWire = bytes
+      if (v6SentCnt++ === 0) throw new Error('EHOSTUNREACH')
+    },
     close: () => {}
   })
   using v6Sel = new IceAgent({
@@ -1123,4 +1137,67 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
     integrityKey: 'v6SelLocPwd0000000000000',
     fingerprint: true
   }), { address: '2001:db8::2', port: 5000, family: 'IPv6' })
+  // Complete triggered outbound check on v6Sel so selectPair runs on IPv6 remote candidate!
+  clock.advance(200) // retransmit v6 check (v6SentCnt === 1 succeeds!)
+  const v6CheckTx = decodeStun(v6LastWire).transactionId
+  v6Sel.handlePacket(encodeStun({
+    type: STUN_BINDING_RESPONSE,
+    transactionId: v6CheckTx,
+    attributes: { xorMappedAddress: { address: '2001:db8::1', port: 4000 } },
+    integrityKey: 'v6SelRemPwd0000000000000',
+    fingerprint: true
+  }), { address: '2001:db8::2', port: 5000, family: 'IPv6' })
+  assert.equal(v6Sel.selectedPeer.family, 'IPv6')
+
+  // Direct BindingResponse with frozen same-foundation & frozen different-foundation pairs, plus late error after completed + resolvePair fallback
+  const multiWires = []
+  const multiSock = Object.assign(new EventEmitter(), {
+    send: (bytes) => multiWires.push(bytes),
+    close: () => {}
+  })
+  using multiIce = new IceAgent({
+    role: 'controlling',
+    aggressiveNomination: true,
+    localUfrag: 'mLocUfr0',
+    localPwd: 'mLocPassword000000000000',
+    remoteUfrag: 'mRemUfr0',
+    remotePwd: 'mRemPassword000000000000',
+    taMs: 10,
+    socket: multiSock,
+    timers: clock
+  })
+  multiIce.remoteCandidates.push(
+    { foundation: 'fA', component: 1, protocol: 'udp', priority: 4000, address: '10.7.0.2', port: 5000, type: 'host' },
+    { foundation: 'fA', component: 1, protocol: 'udp', priority: 3000, address: '10.7.0.3', port: 5001, type: 'host' },
+    { foundation: 'fB', component: 1, protocol: 'udp', priority: 2000, address: '10.7.0.4', port: 5002, type: 'host' },
+    { foundation: 'fB', component: 1, protocol: 'udp', priority: 1000, address: '10.7.0.5', port: 5003, type: 'host' }
+  )
+  multiIce.addLocalCandidate({ foundation: 'L1', component: 1, protocol: 'udp', priority: 5000, address: '10.7.0.1', port: 4000, type: 'host' })
+  multiIce.startChecks() // starts check #1 on port 5000 (fA), while port 5001 (fA) & port 5003 (fB) remain frozen!
+  clock.advance(10) // starts check #2 on port 5002 (fB)
+  assert.equal(multiIce.checklist[1].state, 'frozen')
+  assert.equal(multiIce.checklist[3].state, 'frozen')
+  // Succeed check #1 (aggressiveNomination -> state becomes 'completed', unfreezing port 5001 'fA' while skipping port 5003 'fB'!)
+  const tx1 = decodeStun(multiWires[0]).transactionId
+  multiIce.handlePacket(encodeStun({
+    type: STUN_BINDING_RESPONSE,
+    transactionId: tx1,
+    attributes: { xorMappedAddress: { address: '10.7.0.1', port: 4000 } },
+    integrityKey: 'mRemPassword000000000000',
+    fingerprint: true
+  }), { address: '10.7.0.2', port: 5000 })
+  assert.equal(multiIce.checklist[1].state, 'waiting')
+  assert.equal(multiIce.checklist[3].state, 'frozen')
+  assert.equal(multiIce.state, 'completed')
+  // Evict check #2's pair from checklist (simulating maxPairs pruning) and deliver 400 Error Response while state === 'completed'
+  // -> exercises both resolvePair `|| pair` fallback (checks.js:15) AND `#paceTick` `state === 'completed'` return (agent.js:203)!
+  multiIce.checklist.length = 1
+  const tx2 = decodeStun(multiWires[1]).transactionId
+  multiIce.handlePacket(encodeStun({
+    type: STUN_BINDING_ERROR_RESPONSE,
+    transactionId: tx2,
+    attributes: { errorCode: { code: 400, reason: 'Bad Request' } },
+    integrityKey: 'mRemPassword000000000000',
+    fingerprint: true
+  }), { address: '10.7.0.4', port: 5002 })
 })

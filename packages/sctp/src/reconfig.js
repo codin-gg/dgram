@@ -167,7 +167,6 @@ export class SctpReconfigController {
     }
     const delay = this.assoc.rtoMs * Math.min(8, 1 << this.#inFlightReq.retries)
     this.#reconfigTimer = this.assoc.timers.setTimeout(() => {
-      if (this.assoc.state !== 'established' || !this.#inFlightReq) return
       if (this.#inFlightReq.retries >= this.assoc.maxRetransmits) {
         this.clearTimer()
         this.#ctx.failTimeout('SCTP stream reconfiguration timed out')

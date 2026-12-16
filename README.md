@@ -97,7 +97,7 @@ node examples/04-opus-srtp-bridge.js
 - **Modern ES2026 Encapsulation:** Pure `Uint8Array`/`DataView` wire buffers (zero `node:buffer`), ES2025 Iterator Helpers, real `#private` fields and methods (including DTLS/SRTP key material), `Promise.withResolvers()`, and `using` (`[Symbol.dispose]()`) on all lifecycle classes (`IceLiteAgent`, `TurnClient`, `IceAgent`, `DtlsSession`, `SrtpSession`, `SctpAssociation`, `RTCDataChannel`, `RTCPeerConnection`).
 - **Deterministic Dependency Injection (`0ms` Sleeps):** Sockets (`createSocket`), network interface discovery (`discoverAddresses`), and clocks (`timers`, with `setTimeout`/`setInterval` returning `{ unref () {} }` handles matching Node's `Timeout`) are injectable across every stateful class, allowing unit and chaos suites to simulate NATs, blackholes, packet loss, and exponential RTO backoff in milliseconds without real wall-clock timers.
 - **Multi-Tier Verification:**
-  - Deterministic unit & wire-vector tests (`100%` line/function and `>= 98%` branch coverage across all packages).
+  - Deterministic unit & wire-vector tests (`100%` line, function, and branch coverage across all packages).
   - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`yieldx -p 2 test/*.fuzz.js`, `571` permutations).
   - Live wire-interop tests against real headless Chromium (`ice-lite` Browser/Node Offers and `{ iceMode: 'full' }` Full ICE, dynamic + negotiated channels, 64 KiB fragmented binary transfers).
 
@@ -120,7 +120,7 @@ node examples/04-opus-srtp-bridge.js
 # Lint with neostandard (ES2026)
 npm run lint
 
-# Run unit & in-memory wire suite with 100% line/function & >=98% branch coverage gate
+# Run unit & in-memory wire suite with 100% line, function & branch coverage gate
 npm run test
 
 # Run seeded yieldx codec-mutation & adversarial network chaos fuzzers ("yieldx -p 2 test/*.fuzz.js")

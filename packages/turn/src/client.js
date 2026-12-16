@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { stunTxKey, verifyMessageIntegrity } from '@dgram/stun'
-import { TURN_CHANNEL_MAX, TURN_CHANNEL_MIN, decodeChannelData, encodeChannelData, isChannelData } from './channel.js'
+import { TURN_CHANNEL_MAX, TURN_CHANNEL_MIN, decodeChannelData, encodeChannelData } from './channel.js'
 import {
   TURN_ALLOCATE_REQUEST, TURN_CHANNEL_BIND_REQUEST, TURN_CREATE_PERMISSION_REQUEST,
   TURN_DATA_INDICATION, TURN_REFRESH_REQUEST, TURN_SEND_INDICATION, TURN_TRANSPORT_UDP,
@@ -201,7 +201,6 @@ export class TurnClient extends EventEmitter {
 
     const scheduleRto = () => {
       entry.timer = this.timers.setTimeout(() => {
-        if (!this.#pendingTx.has(txKey) || this.state === 'closed') return
         if (entry.attempt >= this.maxRetransmits) {
           this.#pendingTx.delete(txKey)
           if (type === TURN_ALLOCATE_REQUEST) this.state = 'failed'
@@ -220,9 +219,9 @@ export class TurnClient extends EventEmitter {
 
   handlePacket (buf) {
     if (this.state === 'closed' || !buf) return null
-    if (isChannelData(buf)) {
-      const cd = decodeChannelData(buf)
-      const peer = cd ? this.#channelToPeer.get(cd.channelNumber) : null
+    const cd = decodeChannelData(buf)
+    if (cd) {
+      const peer = this.#channelToPeer.get(cd.channelNumber)
       if (!peer || this.timers.now() >= peer.expiresAt) return null
       const peerInfo = { address: peer.address, port: peer.port, family: peer.family }
       this.emit('data', cd.data, peerInfo, cd.channelNumber)
