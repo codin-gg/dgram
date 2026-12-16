@@ -29,7 +29,7 @@ import {
   isChannelData,
   parseTurnServer
 } from '@dgram/turn'
-import { createFakeClock } from '../fuzz/prng.js'
+import { createFakeClock } from './helpers.js'
 
 function createMockTurnServer ({ realm = 'turn.codin.gg', users = { alice: 's3cr3tPass' }, clock }) {
   let currentNonce = 'nonce-v1'

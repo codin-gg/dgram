@@ -81,7 +81,7 @@ node examples/04-opus-srtp-bridge.js
 - **Deterministic Dependency Injection (`0ms` Sleeps):** Sockets (`createSocket`), network interface discovery (`discoverAddresses`), and clocks (`timers`) are injectable across every stateful class, allowing unit and chaos suites to simulate NATs, blackholes, packet loss, and exponential RTO backoff in milliseconds without real wall-clock timers.
 - **Multi-Tier Verification:**
   - Deterministic unit & wire-vector tests (`>= 95%` line/function and `>= 90%` branch coverage across all packages).
-  - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`yieldx test/fuzz`, `571` permutations).
+  - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`yieldx -p 2 test/*.fuzz.js`, `571` permutations).
   - Live wire-interop tests against real headless Chromium (`ice-lite` Browser/Node Offers and `{ iceMode: 'full' }` Full ICE, dynamic + negotiated channels, 64 KiB fragmented binary transfers).
 
 ---
@@ -105,13 +105,10 @@ node examples/04-opus-srtp-bridge.js
 # Lint with neostandard (ES2026)
 npm run lint
 
-# Run deterministic unit & in-memory wire suite
-npm run test:unit
-
-# Run unit suite with >=95% line/function & >=90% branch coverage gate
+# Run unit & in-memory wire suite with >=95% line/function & >=90% branch coverage gate
 npm test
 
-# Run seeded yieldx codec-mutation & adversarial network chaos fuzzers ("yieldx test/fuzz")
+# Run seeded yieldx codec-mutation & adversarial network chaos fuzzers ("yieldx -p 2 test/*.fuzz.js")
 npm run test:fuzz
 
 # Run live headless Chromium WebRTC DataChannel wire-interop suite (ice-lite + Full ICE)

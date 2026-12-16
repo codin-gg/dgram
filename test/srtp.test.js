@@ -21,7 +21,7 @@ import {
 } from '@dgram/srtp'
 import { DtlsSession, exportDtlsSrtpKeys, exportKeyingMaterial, generateSelfSignedCertificate } from '@dgram/dtls'
 import { RTCPeerConnection } from '@dgram/rtc'
-import { createFakeClock } from '../fuzz/prng.js'
+import { createFakeClock } from './helpers.js'
 
 const textEncoder = new TextEncoder()
 

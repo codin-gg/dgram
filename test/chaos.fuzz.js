@@ -10,7 +10,7 @@ import {
   encodeDataChannelOpen,
   encodeUserPayload
 } from '@dgram/sctp'
-import { createFakeClock, createPrng, makeSeeds } from './prng.js'
+import { createFakeClock, createPrng, makeSeeds } from './helpers.js'
 
 const CLIENT_CERT = generateSelfSignedCertificate()
 const SERVER_CERT = generateSelfSignedCertificate()

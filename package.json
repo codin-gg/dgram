@@ -12,10 +12,9 @@
   ],
   "scripts": {
     "lint": "eslint .",
-    "test:unit": "node --test 'test/unit/*.test.js'",
-    "test": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=90 --test-coverage-include='packages/*/src/**/*.js' 'test/unit/*.test.js'",
-    "test:fuzz": "yieldx test/fuzz",
-    "test:browser": "node --test 'test/interop/*.interop.js'",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=90 --test-coverage-include='packages/*/src/**/*.js' test/*.test.js",
+    "test:fuzz": "yieldx -p 2 test/*.fuzz.js",
+    "test:browser": "node --test test/*.browser.js",
     "version": "node scripts/version.js"
   },
   "devDependencies": {

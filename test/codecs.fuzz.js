@@ -63,7 +63,7 @@ import {
   encodeTurnMessage,
   isChannelData
 } from '@dgram/turn'
-import { createPrng, makeSeeds, mutateBuffer, mutateText } from './prng.js'
+import { createPrng, makeSeeds, mutateBuffer, mutateText } from './helpers.js'
 
 const CERT = generateSelfSignedCertificate()
 const ICE = generateIceCredentials()

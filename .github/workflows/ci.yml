@@ -32,7 +32,7 @@ jobs:
       - name: Lint with neostandard
         run: npm run lint
 
-      - name: Run unit & wire-protocol test suite (>= 95% line/fn/branch coverage gate)
+      - name: Run unit & wire-protocol test suite (>= 95% line/fn & >= 90% branch coverage gate)
         run: npm test
 
       - name: Run yieldx adversarial wire & chaos fuzz suite
