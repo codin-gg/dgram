@@ -1,0 +1,62 @@
+name: cd
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout verified commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish updated @dgram/* packages in topological order
+        run: |
+          node --input-type=module <<'EOF'
+          import { readFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+
+          const TOPOLOGY = ['sdp', 'stun', 'dtls', 'srtp', 'sctp', 'turn', 'ice', 'rtc']
+          const tuple = (v) => v.split('-', 1)[0].split('.').map(Number)
+          const isNewer = (local, remote) => {
+            const [a, b] = [tuple(local), tuple(remote)]
+            for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]
+            return false
+          }
+
+          for (const pkg of TOPOLOGY) {
+            const { version } = JSON.parse(readFileSync(`packages/${pkg}/package.json`, 'utf8'))
+            const res = await fetch(`https://registry.npmjs.org/@dgram/${pkg}/latest`)
+            if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status} for @dgram/${pkg}`)
+            const remote = res.status === 404 ? null : (await res.json()).version
+            if (!remote || isNewer(version, remote)) {
+              console.log(`Publishing @dgram/${pkg}@${version} (latest: ${remote ?? 'none'})`)
+              execFileSync('npm', ['publish', `--workspace=@dgram/${pkg}`, '--access', 'public', '--provenance'], { stdio: 'inherit' })
+            } else {
+              console.log(`Skipping @dgram/${pkg}@${version} (latest: ${remote})`)
+            }
+          }
+          EOF
