@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const started = performance.now()
-const result = spawnSync(process.execPath, ['--test', 'test/interop/*.interop.js'], {
+const result = spawnSync(process.execPath, ['--test', 'test/interop/browser.interop.js'], {
   cwd: rootDir,
   stdio: 'inherit'
 })
@@ -15,4 +15,4 @@ if (result.status !== 0) {
 }
 
 const elapsedMs = Math.round(performance.now() - started)
-console.log(`browser-interop v1+v2 ok (${elapsedMs}ms)`)
+console.log(`browser-interop ok (${elapsedMs}ms)`)

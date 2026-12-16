@@ -1,22 +1,11 @@
 import crypto from 'node:crypto'
+import { concatBytes } from './record.js'
 
 // OID 1.2.840.10045.4.3.2 (ecdsa-with-SHA256)
 const OID_ECDSA_WITH_SHA256 = new Uint8Array([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])
 // OID 2.5.4.3 (id-at-commonName)
 const OID_COMMON_NAME = new Uint8Array([0x06, 0x03, 0x55, 0x04, 0x03])
 const textEncoder = new TextEncoder()
-
-function concatBytes (items) {
-  let total = 0
-  for (const item of items) total += item.byteLength
-  const out = new Uint8Array(total)
-  let offset = 0
-  for (const item of items) {
-    out.set(item, offset)
-    offset += item.byteLength
-  }
-  return out
-}
 
 function encodeDerLength (len) {
   if (len < 0x80) return new Uint8Array([len])

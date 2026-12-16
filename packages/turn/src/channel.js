@@ -1,9 +1,7 @@
+import { pad4 } from '@dgram/stun'
+
 export const TURN_CHANNEL_MIN = 0x4000
 export const TURN_CHANNEL_MAX = 0x7fff
-
-function pad4 (len) {
-  return (len + 3) & ~3
-}
 
 export function isChannelData (buf) {
   if (!buf || buf.length < 4) return false

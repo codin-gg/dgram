@@ -1,18 +1,7 @@
 import crypto from 'node:crypto'
+import { concatBytes, viewOf } from './record.js'
 
 const textEncoder = new TextEncoder()
-
-function concatBytes (parts) {
-  let total = 0
-  for (const p of parts) total += p.byteLength
-  const out = new Uint8Array(total)
-  let off = 0
-  for (const p of parts) {
-    out.set(p, off)
-    off += p.byteLength
-  }
-  return out
-}
 
 export function pSha256 (secret, seed, outputLength) {
   const out = new Uint8Array(outputLength)
@@ -82,7 +71,7 @@ export function exportKeyingMaterial (masterSecret, clientRandom, serverRandom, 
   } else {
     const ctx = context instanceof Uint8Array ? context : new Uint8Array(context)
     const len = new Uint8Array(2)
-    new DataView(len.buffer).setUint16(0, ctx.byteLength, false)
+    viewOf(len).setUint16(0, ctx.byteLength, false)
     seed = concatBytes([clientRandom, serverRandom, len, ctx])
   }
   return tls12Prf(masterSecret, label, seed, outputLength)

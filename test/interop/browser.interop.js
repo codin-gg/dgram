@@ -30,9 +30,7 @@ function resolveChromeBinary () {
       if (resolved) return resolved
     } catch {}
   }
-  throw new Error(
-    'No Chrome/Chromium binary found. Set CHROME_BIN or install Google Chrome.'
-  )
+  throw new Error('No Chrome/Chromium binary found. Set CHROME_BIN or install Google Chrome.')
 }
 
 function makeDeterministicPayload (byteLength) {
@@ -43,46 +41,46 @@ function makeDeterministicPayload (byteLength) {
   return buf
 }
 
+function makeFragmentedUtf8 () {
+  return '₿€🚀äöü—codin.gg—'.repeat(180)
+}
+
 function sha256Hex (bytes) {
-  return crypto.createHash('sha256').update(bytes).digest('hex')
+  return new Uint8Array(crypto.createHash('sha256').update(bytes).digest()).toHex()
 }
 
 async function waitForIceGathering (pc, timeoutMs = 3000) {
-  if (pc.iceGatheringState === 'complete') return
-  if (pc.localDescription?.sdp?.includes('a=candidate:')) return
+  if (pc.iceGatheringState === 'complete' || pc.localDescription?.sdp?.includes('a=candidate:')) return
 
-  await new Promise((resolve) => {
-    const timer = setTimeout(() => {
+  const { promise, resolve } = Promise.withResolvers()
+  const timer = setTimeout(() => {
+    cleanup()
+    resolve()
+  }, timeoutMs)
+
+  const onChange = () => {
+    if (pc.iceGatheringState === 'complete' || pc.localDescription?.sdp?.includes('a=candidate:')) {
       cleanup()
       resolve()
-    }, timeoutMs)
-
-    const onChange = () => {
-      if (
-        pc.iceGatheringState === 'complete' ||
-        pc.localDescription?.sdp?.includes('a=candidate:')
-      ) {
-        cleanup()
-        resolve()
-      }
     }
+  }
 
-    const onCandidate = (ev) => {
-      if (!ev || !ev.candidate) {
-        cleanup()
-        resolve()
-      }
+  const onCandidate = (ev) => {
+    if (!ev || !ev.candidate) {
+      cleanup()
+      resolve()
     }
+  }
 
-    function cleanup () {
-      clearTimeout(timer)
-      pc.removeEventListener?.('icegatheringstatechange', onChange)
-      pc.removeEventListener?.('icecandidate', onCandidate)
-    }
+  function cleanup () {
+    clearTimeout(timer)
+    pc.removeEventListener('icegatheringstatechange', onChange)
+    pc.removeEventListener('icecandidate', onCandidate)
+  }
 
-    pc.addEventListener?.('icegatheringstatechange', onChange)
-    pc.addEventListener?.('icecandidate', onCandidate)
-  })
+  pc.addEventListener('icegatheringstatechange', onChange)
+  pc.addEventListener('icecandidate', onCandidate)
+  await promise
 }
 
 function normalizeBinary (data) {
@@ -94,38 +92,36 @@ function normalizeBinary (data) {
   throw new TypeError(`Expected binary payload, received ${typeof data}`)
 }
 
-function buildBrowserHtml (mode, expectedHash) {
+function buildBrowserHtml (mode) {
   return `<!doctype html>
 <meta charset="utf-8">
 <title>@dgram/rtc browser interop</title>
 <script type="module">
 const MODE = ${JSON.stringify(mode)}
-const EXPECTED_HASH = ${JSON.stringify(expectedHash)}
+const UTF8_STRESS = '₿€🚀äöü—codin.gg—'.repeat(180)
 
 async function sha256Hex (u8) {
   const digest = await crypto.subtle.digest('SHA-256', u8)
-  return Array.from(new Uint8Array(digest))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('')
+  return new Uint8Array(digest).toHex()
 }
 
 function waitIceComplete (pc) {
   if (pc.iceGatheringState === 'complete') return Promise.resolve()
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, 2500)
-    pc.addEventListener('icegatheringstatechange', () => {
-      if (pc.iceGatheringState === 'complete') {
-        clearTimeout(t)
-        resolve()
-      }
-    })
-    pc.addEventListener('icecandidate', (e) => {
-      if (!e.candidate) {
-        clearTimeout(t)
-        resolve()
-      }
-    })
+  const { promise, resolve } = Promise.withResolvers()
+  const t = setTimeout(resolve, 2500)
+  pc.addEventListener('icegatheringstatechange', () => {
+    if (pc.iceGatheringState === 'complete') {
+      clearTimeout(t)
+      resolve()
+    }
   })
+  pc.addEventListener('icecandidate', (e) => {
+    if (!e.candidate) {
+      clearTimeout(t)
+      resolve()
+    }
+  })
+  return promise
 }
 
 async function report (payload) {
@@ -138,14 +134,48 @@ async function report (payload) {
 
 async function run () {
   const pc = new RTCPeerConnection({ iceServers: [] })
-  const received = []
+  const receivedPrimary = []
+  let negotiatedMsg = null
+  let sideChannelMsg = null
+  let primaryClosed = false
+  let primaryId = null
 
-  const wireChannel = (dc) => {
+  const maybeFinish = async () => {
+    if (
+      receivedPrimary.length === 5 &&
+      negotiatedMsg === 'neg-from-node' &&
+      sideChannelMsg === 'unordered-from-node' &&
+      primaryClosed
+    ) {
+      await report({
+        ok: true,
+        primaryId,
+        negotiatedMsg,
+        sideChannelMsg,
+        received: receivedPrimary
+      })
+      pc.close()
+    }
+  }
+
+  const negDc = pc.createDataChannel('ctrl', { negotiated: true, id: 42 })
+  negDc.addEventListener('open', () => negDc.send('neg-from-chromium'))
+  negDc.addEventListener('message', (ev) => {
+    negotiatedMsg = ev.data
+    maybeFinish()
+  })
+
+  const unorderedSide = pc.createDataChannel('telemetry', { ordered: false })
+  unorderedSide.addEventListener('open', () => unorderedSide.send('unordered-from-chromium'))
+
+  const wirePrimary = (dc) => {
     dc.binaryType = 'arraybuffer'
 
     dc.addEventListener('open', () => {
+      primaryId = dc.id
       dc.send('hello from real chromium')
       dc.send('')
+      dc.send(UTF8_STRESS)
       dc.send(new Uint8Array(0))
       const big = new Uint8Array(65536)
       for (let i = 0; i < big.length; i++) big[i] = (i * 73 + 19) & 0xff
@@ -154,21 +184,18 @@ async function run () {
 
     dc.addEventListener('message', async (ev) => {
       if (typeof ev.data === 'string') {
-        received.push({ kind: 'string', len: ev.data.length, val: ev.data })
+        receivedPrimary.push({ kind: 'string', len: ev.data.length, val: ev.data })
       } else {
         const u8 = new Uint8Array(ev.data)
         const hash = u8.byteLength > 0 ? await sha256Hex(u8) : 'empty'
-        received.push({ kind: 'binary', len: u8.byteLength, hash })
+        receivedPrimary.push({ kind: 'binary', len: u8.byteLength, hash })
       }
-
-      if (received.length === 4) {
-        dc.close()
-      }
+      if (receivedPrimary.length === 5) dc.close()
     })
 
-    dc.addEventListener('close', async () => {
-      await report({ ok: true, label: dc.label, received })
-      pc.close()
+    dc.addEventListener('close', () => {
+      primaryClosed = true
+      maybeFinish()
     })
 
     dc.addEventListener('error', async (err) => {
@@ -176,9 +203,20 @@ async function run () {
     })
   }
 
+  pc.addEventListener('datachannel', (ev) => {
+    if (ev.channel.label === 'telemetry-node') {
+      ev.channel.addEventListener('message', (m) => {
+        sideChannelMsg = m.data
+        maybeFinish()
+      })
+      return
+    }
+    wirePrimary(ev.channel)
+  })
+
   if (MODE === 'browser-offers') {
     const dc = pc.createDataChannel('wire-b2n')
-    wireChannel(dc)
+    wirePrimary(dc)
     const offer = await pc.createOffer()
     await pc.setLocalDescription(offer)
     await waitIceComplete(pc)
@@ -191,7 +229,6 @@ async function run () {
     const answer = await res.json()
     await pc.setRemoteDescription(answer)
   } else {
-    pc.addEventListener('datachannel', (ev) => wireChannel(ev.channel))
     const res = await fetch('/signal-get-offer')
     const offer = await res.json()
     await pc.setRemoteDescription(offer)
@@ -213,33 +250,75 @@ run().catch(async (err) => {
 </script>`
 }
 
-async function runBrowserHandshake (mode) {
+function readJson (req) {
+  const { promise, resolve, reject } = Promise.withResolvers()
+  let body = ''
+  req.setEncoding('utf8')
+  req.on('data', (chunk) => { body += chunk })
+  req.on('end', () => {
+    try { resolve(JSON.parse(body)) } catch (err) { reject(err) }
+  })
+  req.on('error', reject)
+  return promise
+}
+
+async function runBrowserHandshake (mode, { iceMode = 'lite' } = {}) {
   const chromeBin = resolveChromeBinary()
   const bigPayload = makeDeterministicPayload(65536)
+  const utf8Stress = makeFragmentedUtf8()
   const expectedHash = sha256Hex(bigPayload)
 
-  const pc = new RTCPeerConnection({ iceServers: [] })
+  using pc = new RTCPeerConnection(iceMode === 'full' ? { iceMode: 'full' } : { iceServers: [] })
   const nodeReceived = []
-  let resolveNodeClosed
-  let rejectNode
-  const nodeClosedPromise = new Promise((resolve, reject) => {
-    resolveNodeClosed = resolve
-    rejectNode = reject
+  let nodeNegotiatedMsg = null
+  let nodeUnorderedMsg = null
+  let sawConnectedState = false
+  let sawBufferedLow = false
+  let nodePrimaryId = null
+  let nodePrimaryClosed = false
+
+  pc.addEventListener('connectionstatechange', () => {
+    if (pc.connectionState === 'connected') sawConnectedState = true
   })
 
-  let resolveBrowserReport
-  const browserReportPromise = new Promise((resolve) => {
-    resolveBrowserReport = resolve
+  const { promise: nodeDonePromise, resolve: resolveNodeDone, reject: rejectNode } = Promise.withResolvers()
+  const { promise: browserReportPromise, resolve: resolveBrowserReport } = Promise.withResolvers()
+
+  const checkNodeComplete = () => {
+    if (
+      nodeReceived.length === 5 &&
+      nodeNegotiatedMsg === 'neg-from-chromium' &&
+      nodeUnorderedMsg === 'unordered-from-chromium' &&
+      nodePrimaryClosed
+    ) {
+      resolveNodeDone()
+    }
+  }
+
+  const negDc = pc.createDataChannel('ctrl', { negotiated: true, id: 42 })
+  negDc.addEventListener('open', () => negDc.send('neg-from-node'))
+  negDc.addEventListener('message', (ev) => {
+    nodeNegotiatedMsg = ev.data
+    checkNodeComplete()
   })
 
-  function attachNodeChannel (dc) {
+  const nodeSide = pc.createDataChannel('telemetry-node', { ordered: false })
+  nodeSide.addEventListener('open', () => nodeSide.send('unordered-from-node'))
+
+  function attachNodePrimary (dc) {
     dc.binaryType = 'arraybuffer'
+    dc.bufferedAmountLowThreshold = 16384
+    dc.addEventListener('bufferedamountlow', () => { sawBufferedLow = true })
 
     dc.addEventListener('open', () => {
+      nodePrimaryId = dc.id
+      if (pc.connectionState === 'connected') sawConnectedState = true
       dc.send('hello from pure node:dgram')
       dc.send('')
+      dc.send(utf8Stress)
       dc.send(new Uint8Array(0))
       dc.send(bigPayload)
+      if (dc.bufferedAmount === 0) sawBufferedLow = true
     })
 
     dc.addEventListener('message', (ev) => {
@@ -250,10 +329,12 @@ async function runBrowserHandshake (mode) {
         const hash = u8.byteLength > 0 ? sha256Hex(u8) : 'empty'
         nodeReceived.push({ kind: 'binary', len: u8.byteLength, hash })
       }
+      checkNodeComplete()
     })
 
     dc.addEventListener('close', () => {
-      resolveNodeClosed(dc.label)
+      nodePrimaryClosed = true
+      checkNodeComplete()
     })
 
     dc.addEventListener('error', (err) => {
@@ -261,33 +342,34 @@ async function runBrowserHandshake (mode) {
     })
   }
 
+  pc.addEventListener('datachannel', (ev) => {
+    if (ev.channel.label === 'telemetry') {
+      assert.equal(ev.channel.ordered, false)
+      ev.channel.addEventListener('message', (m) => {
+        nodeUnorderedMsg = m.data
+        checkNodeComplete()
+      })
+      return
+    }
+    attachNodePrimary(ev.channel)
+  })
+
   let nodeOffer = null
   if (mode === 'node-offers') {
     const dc = pc.createDataChannel('wire-n2b')
-    attachNodeChannel(dc)
+    attachNodePrimary(dc)
     const offer = await pc.createOffer()
     await pc.setLocalDescription(offer)
     await waitForIceGathering(pc)
+    assert.equal(pc.localDescription.sdp.includes('a=ice-lite'), iceMode !== 'full')
     nodeOffer = { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
-  } else {
-    pc.addEventListener('datachannel', (ev) => attachNodeChannel(ev.channel))
   }
-
-  const readJson = (req) => new Promise((resolve, reject) => {
-    let body = ''
-    req.setEncoding('utf8')
-    req.on('data', (chunk) => { body += chunk })
-    req.on('end', () => {
-      try { resolve(JSON.parse(body)) } catch (e) { reject(e) }
-    })
-    req.on('error', reject)
-  })
 
   const server = http.createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end(buildBrowserHtml(mode, expectedHash))
+        res.end(buildBrowserHtml(mode))
         return
       }
 
@@ -297,6 +379,7 @@ async function runBrowserHandshake (mode) {
         const answer = await pc.createAnswer()
         await pc.setLocalDescription(answer)
         await waitForIceGathering(pc)
+        assert.equal(pc.localDescription.sdp.includes('a=ice-lite'), iceMode !== 'full')
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({
           type: pc.localDescription.type,
@@ -336,7 +419,10 @@ async function runBrowserHandshake (mode) {
     }
   })
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { promise: listenPromise, resolve: resolveListen } = Promise.withResolvers()
+  server.listen(0, '127.0.0.1', resolveListen)
+  await listenPromise
+
   const { port } = server.address()
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dgram-rtc-chrome-'))
 
@@ -353,24 +439,33 @@ async function runBrowserHandshake (mode) {
   ], { stdio: 'ignore' })
 
   try {
-    const timeout = new Promise((_resolve, reject) => {
-      const t = setTimeout(() => {
-        reject(new Error(`Timed out waiting for ${mode} real browser WebRTC handshake`))
-      }, 12000)
-      t.unref()
-    })
+    const { promise: timeout, reject: rejectTimeout } = Promise.withResolvers()
+    const t = setTimeout(() => {
+      rejectTimeout(new Error(`Timed out waiting for ${mode} (${iceMode}) real browser WebRTC handshake`))
+    }, 12000)
+    t.unref()
 
-    const [browserReport, closedLabel] = await Promise.race([
-      Promise.all([browserReportPromise, nodeClosedPromise]),
+    const [browserReport] = await Promise.race([
+      Promise.all([browserReportPromise, nodeDonePromise]),
       timeout
     ])
+    clearTimeout(t)
 
     assert.equal(browserReport.ok, true, `Browser reported failure: ${browserReport.error}`)
-    assert.equal(closedLabel, mode === 'browser-offers' ? 'wire-b2n' : 'wire-n2b')
+    assert.equal(sawConnectedState, true, 'Expected pc.connectionState to reach connected')
+    assert.equal(sawBufferedLow, true, 'Expected bufferedAmount drain / bufferedamountlow')
+    assert.equal(typeof nodePrimaryId, 'number')
+    assert.equal(nodePrimaryId, browserReport.primaryId)
+    assert.notEqual(
+      nodeSide.id % 2,
+      mode === 'browser-offers' ? browserReport.primaryId % 2 : 1 - (nodePrimaryId % 2),
+      'DTLS Client (even) and DTLS Server (odd) must allocate opposite SCTP stream parities'
+    )
 
     assert.deepEqual(nodeReceived, [
       { kind: 'string', len: 24, val: 'hello from real chromium' },
       { kind: 'string', len: 0, val: '' },
+      { kind: 'string', len: utf8Stress.length, val: utf8Stress },
       { kind: 'binary', len: 0, hash: 'empty' },
       { kind: 'binary', len: 65536, hash: expectedHash }
     ])
@@ -378,21 +473,28 @@ async function runBrowserHandshake (mode) {
     assert.deepEqual(browserReport.received, [
       { kind: 'string', len: 26, val: 'hello from pure node:dgram' },
       { kind: 'string', len: 0, val: '' },
+      { kind: 'string', len: utf8Stress.length, val: utf8Stress },
       { kind: 'binary', len: 0, hash: 'empty' },
       { kind: 'binary', len: 65536, hash: expectedHash }
     ])
   } finally {
-    pc.close()
     chrome.kill('SIGKILL')
-    await new Promise((resolve) => server.close(resolve))
+    const { promise: closedServer, resolve: resolveClosed } = Promise.withResolvers()
+    server.close(resolveClosed)
+    await closedServer
     fs.rmSync(profileDir, { recursive: true, force: true })
   }
 }
 
-test('real headless Chrome <-> pure Node @dgram/rtc (Browser Offers / Node DTLS Server)', async () => {
-  await runBrowserHandshake('browser-offers')
+test('real headless Chrome <-> pure Node @dgram/rtc (Browser Offers / Node DTLS Server, ice-lite)', async () => {
+  await runBrowserHandshake('browser-offers', { iceMode: 'lite' })
 })
 
-test('real headless Chrome <-> pure Node @dgram/rtc (Node Offers / Node DTLS Client)', async () => {
-  await runBrowserHandshake('node-offers')
+test('real headless Chrome <-> pure Node @dgram/rtc (Node Offers / Node DTLS Client, ice-lite)', async () => {
+  await runBrowserHandshake('node-offers', { iceMode: 'lite' })
+})
+
+test('real headless Chrome <-> pure Node @dgram/rtc (Full ICE via @dgram/ice, Browser Offers & Node Offers)', async () => {
+  await runBrowserHandshake('browser-offers', { iceMode: 'full' })
+  await runBrowserHandshake('node-offers', { iceMode: 'full' })
 })
