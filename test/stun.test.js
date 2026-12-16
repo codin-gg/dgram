@@ -17,6 +17,7 @@ import {
   stunFingerprint,
   verifyMessageIntegrity
 } from '@dgram/stun'
+import { fromHex } from './helpers.js'
 
 const textEncoder = new TextEncoder()
 
@@ -40,7 +41,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.1 Binding Request vector',
     '00080014' + '9aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a2' +
     '80280004' + 'e57a3bcf'
   )
-  const wire = Uint8Array.fromHex(rfc5769ReqHex)
+  const wire = fromHex(rfc5769ReqHex)
   const key = 'VOkJxbRl1RmTxUk/WvJxBt'
 
   const decoded = decodeStun(wire, { integrityKey: key })
@@ -67,7 +68,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.2 IPv4 & Section 2.3 IPv6 
     '00080014' + '2b91f599fd9e90c38c7489f92af9ba53f06be7d7' +
     '80280004' + 'c07d4c96'
   )
-  const v4 = decodeStun(Uint8Array.fromHex(rfc5769V4Hex), { integrityKey: key })
+  const v4 = decodeStun(fromHex(rfc5769V4Hex), { integrityKey: key })
   assert.ok(v4)
   assert.equal(v4.type, STUN_BINDING_RESPONSE)
   assert.deepEqual(v4.attributes.xorMappedAddress, {
@@ -88,7 +89,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.2 IPv4 & Section 2.3 IPv6 
     '00080014' + 'a382954e4be67bf11784c97c8292c275bfe3ed41' +
     '80280004' + 'c8fb0b4c'
   )
-  const v6 = decodeStun(Uint8Array.fromHex(rfc5769V6Hex), { integrityKey: key })
+  const v6 = decodeStun(fromHex(rfc5769V6Hex), { integrityKey: key })
   assert.ok(v6)
   assert.deepEqual(v6.attributes.xorMappedAddress, {
     family: 'IPv6',
@@ -100,7 +101,7 @@ test('@dgram/stun matches official RFC 5769 Section 2.2 IPv4 & Section 2.3 IPv6 
 })
 
 test('@dgram/stun roundtrips all STUN attributes including IPv6, ERROR-CODE, and optional flags', () => {
-  const txId = Uint8Array.fromHex('00112233445566778899aabb')
+  const txId = fromHex('00112233445566778899aabb')
   const pkt = encodeStun({
     type: STUN_BINDING_REQUEST,
     transactionId: txId,

@@ -63,7 +63,8 @@ await done
 
 assert.equal(received[0], 'ack:hello over node:dgram')
 const echoedBytes = received[1] instanceof Uint8Array ? received[1] : new Uint8Array(received[1])
-assert.equal(echoedBytes.toHex(), binarySample.toHex())
+assert.deepEqual(echoedBytes, binarySample)
 
+const hexPreview = Array.from(echoedBytes.subarray(0, 6), (b) => b.toString(16).padStart(2, '0')).join('')
 const elapsedMs = (performance.now() - startedAt).toFixed(1)
-console.log(`[01-loopback-datachannel] exchanged UTF-8 + ${echoedBytes.byteLength}B (${echoedBytes.subarray(0, 6).toHex()}...) in ${elapsedMs}ms`)
+console.log(`[01-loopback-datachannel] exchanged UTF-8 + ${echoedBytes.byteLength}B (${hexPreview}...) in ${elapsedMs}ms`)

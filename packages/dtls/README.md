@@ -1,6 +1,6 @@
 # `@dgram/dtls`
 
-Zero-dependency DTLS 1.2 WebRTC cryptographic transport over UDP for Node.js `>= 26.0.0`, built strictly on `node:crypto` and `Uint8Array`.
+Zero-dependency DTLS 1.2 WebRTC cryptographic transport over UDP for Node.js `>= 24.0.0`, built strictly on `node:crypto` and `Uint8Array`.
 
 ## Implemented Specifications
 

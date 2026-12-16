@@ -29,7 +29,7 @@ import {
   isChannelData,
   parseTurnServer
 } from '@dgram/turn'
-import { createFakeClock } from './helpers.js'
+import { createFakeClock, fromHex, toHex } from './helpers.js'
 
 function createMockTurnServer ({ realm = 'turn.codin.gg', users = { alice: 's3cr3tPass' }, clock }) {
   let currentNonce = 'nonce-v1'
@@ -194,7 +194,7 @@ test('@dgram/turn RFC 5769 Section 2.4 long-term credential HA1 MD5 & TURN messa
   const realm = 'example.org'
   const pass = 'TheMatrIX'
   const ha1 = deriveLongTermKey(user, realm, pass)
-  assert.equal(ha1.toHex(), 'e8ca7ad59d5eb0518e312911d2dab2a9')
+  assert.equal(toHex(ha1), 'e8ca7ad59d5eb0518e312911d2dab2a9')
 
   const rfc5769LtHex = (
     '00010060' +
@@ -205,7 +205,7 @@ test('@dgram/turn RFC 5769 Section 2.4 long-term credential HA1 MD5 & TURN messa
     '0014000b' + '6578616d706c652e6f726700' +
     '00080014' + 'f67024656dd64a3e02b8e0712e85c9a28ca89666'
   )
-  const decodedVec = decodeTurnMessage(Uint8Array.fromHex(rfc5769LtHex), { integrityKey: ha1 })
+  const decodedVec = decodeTurnMessage(fromHex(rfc5769LtHex), { integrityKey: ha1 })
   assert.ok(decodedVec)
   assert.equal(decodedVec.attributes.username, user)
   assert.equal(decodedVec.attributes.realm, 'example.org')

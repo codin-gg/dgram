@@ -2,13 +2,13 @@
 
 Zero-dependency, pure ES2026 Node.js datagram & WebRTC protocol stack built directly on `node:dgram` and `node:crypto`.
 
-No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No build step. Pure `Uint8Array` + `DataView` wire codecs (`0` `node:buffer` imports anywhere in the repository), native `Uint8Array.prototype.toHex()` / `Uint8Array.fromHex()`, ES2025 Iterator Helpers, real `#private` encapsulation, `using` (`[Symbol.dispose]()`) lifecycle management, and deterministic dependency-injection ports.
+No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No build step. Pure `Uint8Array` + `DataView` wire codecs (`0` `node:buffer` imports anywhere in the repository), ES2025 Iterator Helpers, real `#private` encapsulation, `Promise.withResolvers()`, `using` (`[Symbol.dispose]()`) lifecycle management, and deterministic dependency-injection ports.
 
 ---
 
 ## Requirements
 
-- **Runtime:** Node.js `>= 26.0.0`
+- **Runtime:** Node.js `>= 24.0.0`
 - **External Runtime Dependencies:** `0`
 
 ---
@@ -77,7 +77,7 @@ node examples/04-opus-srtp-bridge.js
 
 - **Zero Native Build Chain:** Installs instantaneously across Linux, macOS, Windows, containers, and CI runners without `node-gyp`, Python, CMake, or prebuilt binary downloads.
 - **Composable Protocol Layers:** Every package has strict layer boundaries and zero upward dependencies; use `@dgram/stun`, `@dgram/turn`, `@dgram/dtls`, `@dgram/srtp`, or `@dgram/sctp` independently in custom UDP protocols.
-- **Modern ES2026 Encapsulation:** Pure `Uint8Array`/`DataView` wire buffers (`toHex()` / `Uint8Array.fromHex()`, zero `node:buffer`), ES2025 Iterator Helpers, real `#private` fields and methods (including DTLS/SRTP key material), `Promise.withResolvers()`, and `using` (`[Symbol.dispose]()`) on all lifecycle classes (`IceLiteAgent`, `TurnClient`, `IceAgent`, `DtlsSession`, `SrtpSession`, `SctpAssociation`, `RTCDataChannel`, `RTCPeerConnection`).
+- **Modern ES2026 Encapsulation:** Pure `Uint8Array`/`DataView` wire buffers (zero `node:buffer`), ES2025 Iterator Helpers, real `#private` fields and methods (including DTLS/SRTP key material), `Promise.withResolvers()`, and `using` (`[Symbol.dispose]()`) on all lifecycle classes (`IceLiteAgent`, `TurnClient`, `IceAgent`, `DtlsSession`, `SrtpSession`, `SctpAssociation`, `RTCDataChannel`, `RTCPeerConnection`).
 - **Deterministic Dependency Injection (`0ms` Sleeps):** Sockets (`createSocket`), network interface discovery (`discoverAddresses`), and clocks (`timers`) are injectable across every stateful class, allowing unit and chaos suites to simulate NATs, blackholes, packet loss, and exponential RTO backoff in milliseconds without real wall-clock timers.
 - **Multi-Tier Verification:**
   - Deterministic unit & wire-vector tests (`>= 95%` line/function and `>= 90%` branch coverage across all packages).

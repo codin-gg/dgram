@@ -1,4 +1,24 @@
-// Deterministic Mulberry32 PRNG, packet mutators, and fake clock for reproducible fuzzing
+// Deterministic Mulberry32 PRNG, packet mutators, hex codecs, and fake clock for reproducible testing
+
+export function toHex (bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  let out = ''
+  for (let i = 0; i < u8.byteLength; i++) {
+    out += u8[i].toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+export function fromHex (hex) {
+  if (typeof hex !== 'string' || hex.length % 2 !== 0) {
+    throw new TypeError('Invalid hex string')
+  }
+  const out = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < out.byteLength; i++) {
+    out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16)
+  }
+  return out
+}
 
 export function createPrng (seed) {
   let state = (seed >>> 0) || 0x9e3779b9

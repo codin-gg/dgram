@@ -46,7 +46,7 @@ function makeFragmentedUtf8 () {
 }
 
 function sha256Hex (bytes) {
-  return new Uint8Array(crypto.createHash('sha256').update(bytes).digest()).toHex()
+  return crypto.createHash('sha256').update(bytes).digest('hex')
 }
 
 async function waitForIceGathering (pc, timeoutMs = 3000) {
@@ -102,7 +102,7 @@ const UTF8_STRESS = '₿€🚀äöü—codin.gg—'.repeat(180)
 
 async function sha256Hex (u8) {
   const digest = await crypto.subtle.digest('SHA-256', u8)
-  return new Uint8Array(digest).toHex()
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
 function waitIceComplete (pc) {

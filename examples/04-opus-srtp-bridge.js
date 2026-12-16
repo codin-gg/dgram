@@ -92,6 +92,6 @@ await allFramesDelivered
 assert.equal(subscriberFrames.length, 3)
 assert.equal(subscriberFrames[0].header.ssrc, relayedSSRC)
 assert.equal(subscriberFrames[0].header.sequenceNumber, 501)
-assert.equal(subscriberFrames[2].payload.toHex(), 'fc03aabbccdd')
+assert.deepEqual(subscriberFrames[2].payload, new Uint8Array([0xfc, 0x03, 0xaa, 0xbb, 0xcc, 0xdd]))
 
 console.log(`[04-opus-srtp-bridge] Relayed ${subscriberFrames.length} DTLS-SRTP Opus frames (${bridgeTocLog[0]}) -> SSRC 0x${relayedSSRC.toString(16)}`)

@@ -1,6 +1,6 @@
 # `@dgram/stun`
 
-Zero-dependency STUN `Binding` wire codec, shared TLV/integrity/fingerprint primitives, and `IceLiteAgent` responder for Node.js `>= 26.0.0`.
+Zero-dependency STUN `Binding` wire codec, shared TLV/integrity/fingerprint primitives, and `IceLiteAgent` responder for Node.js `>= 24.0.0`.
 
 ## Implemented Specifications
 

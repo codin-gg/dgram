@@ -24,9 +24,7 @@ export function computeFoundation (type, baseAddress, serverAddress = '', protoc
     h ^= str.charCodeAt(i)
     h = Math.imul(h, 0x01000193) >>> 0
   }
-  const b = new Uint8Array(4)
-  new DataView(b.buffer).setUint32(0, h, false)
-  return b.toHex()
+  return h.toString(16).padStart(8, '0')
 }
 
 export function parseStunServer (url) {

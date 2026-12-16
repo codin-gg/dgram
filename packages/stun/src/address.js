@@ -28,12 +28,22 @@ export function ipv6ToBytes (ip) {
   if (!groups.every((g) => /^[0-9a-fA-F]{1,4}$/.test(g))) {
     throw new TypeError(`Invalid IPv6 address: ${ip}`)
   }
-  return Uint8Array.fromHex(groups.map((g) => g.padStart(4, '0')).join(''))
+  const out = new Uint8Array(16)
+  const view = new DataView(out.buffer)
+  for (let i = 0; i < 8; i++) {
+    view.setUint16(i * 2, Number.parseInt(groups[i], 16), false)
+  }
+  return out
 }
 
 export function bytesToIpv6 (bytes) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
-  return u8.toHex().match(/.{4}/g).map((g) => g.replace(/^0+(?=.)/, '')).join(':')
+  const view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength)
+  const groups = new Array(8)
+  for (let i = 0; i < 8; i++) {
+    groups[i] = view.getUint16(i * 2, false).toString(16)
+  }
+  return groups.join(':')
 }
 
 export function encodeXorMappedAddress ({ address, port, family }, transactionId) {

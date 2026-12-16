@@ -1,6 +1,6 @@
 # `@dgram/turn`
 
-Zero-dependency TURN UDP client and 4-byte `ChannelData` wire codec for Node.js `>= 26.0.0`, built on shared STUN framing primitives from `@dgram/stun`.
+Zero-dependency TURN UDP client and 4-byte `ChannelData` wire codec for Node.js `>= 24.0.0`, built on shared STUN framing primitives from `@dgram/stun`.
 
 ## Implemented Specifications
 

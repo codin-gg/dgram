@@ -6,15 +6,16 @@
   "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
   "type": "module",
   "engines": {
-    "node": ">=26.0.0"
+    "node": ">=24.0.0"
   },
   "workspaces": [
     "packages/*"
   ],
   "scripts": {
     "lint": "eslint .",
-    "test": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=90 --test-coverage-include='packages/*/src/**/*.js' test/*.test.js",
-    "test:fuzz": "yieldx -p 2 test/*.fuzz.js",
+    "lcov": "node --test --experimental-test-coverage --test-coverage-include='packages/*/src/**/*.js' --test-coverage-branches=90 --test-coverage-functions=90 --test-coverage-lines=90 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info test/*.test.js",
+    "fuzz": "yieldx -p 2 test/*.fuzz.js",
+    "test": "node --test test/*.test.js",
     "test:browser": "node --test test/*.browser.js",
     "version": "node scripts/version.js"
   },

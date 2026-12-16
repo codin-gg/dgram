@@ -1,6 +1,6 @@
 # `@dgram/sdp`
 
-Zero-dependency WebRTC DataChannel SDP parser, serializer, ICE credential generator, and candidate line formatter for Node.js `>= 26.0.0`.
+Zero-dependency WebRTC DataChannel SDP parser, serializer, ICE credential generator, and candidate line formatter for Node.js `>= 24.0.0`.
 
 ## Implemented Specifications
 

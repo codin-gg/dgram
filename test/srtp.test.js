@@ -21,7 +21,7 @@ import {
 } from '@dgram/srtp'
 import { DtlsSession, exportDtlsSrtpKeys, exportKeyingMaterial, generateSelfSignedCertificate } from '@dgram/dtls'
 import { RTCPeerConnection } from '@dgram/rtc'
-import { createFakeClock } from './helpers.js'
+import { createFakeClock, fromHex, toHex } from './helpers.js'
 
 const textEncoder = new TextEncoder()
 
@@ -39,18 +39,18 @@ function concatBytes (parts) {
 
 test('@dgram/srtp matches official IETF RFC 3711 Appendix B.3 KDF and RFC 7714 Section 16.1.1 AEAD-AES-128-GCM vectors', () => {
   // 1. Official RFC 3711 Appendix B.3 AES-128-CM Key Derivation Test Vector
-  const rfc3711Key = Uint8Array.fromHex('E1F97A0D3E018BE0D64FA32C06DE4139')
-  const rfc3711Salt = Uint8Array.fromHex('0EC675AD498AFEEBB6960B3AABE6')
+  const rfc3711Key = fromHex('E1F97A0D3E018BE0D64FA32C06DE4139')
+  const rfc3711Salt = fromHex('0EC675AD498AFEEBB6960B3AABE6')
   const derived3711 = deriveSrtpSessionKeys(SRTP_AES128_CM_HMAC_SHA1_80, rfc3711Key, rfc3711Salt)
 
-  assert.equal(derived3711.srtpKey.toHex().toUpperCase(), 'C61E7A93744F39EE10734AFE3FF7A087')
-  assert.equal(derived3711.srtpSalt.toHex().toUpperCase(), '30CBBC08863D8C85D49DB34A9AE1')
+  assert.equal(toHex(derived3711.srtpKey).toUpperCase(), 'C61E7A93744F39EE10734AFE3FF7A087')
+  assert.equal(toHex(derived3711.srtpSalt).toUpperCase(), '30CBBC08863D8C85D49DB34A9AE1')
   assert.equal(derived3711.srtpAuthKey.byteLength, 20)
 
   // 2. Official RFC 7714 Section 16.1.1 SRTP AEAD_AES_128_GCM Test Vector
-  const gcmKey = Uint8Array.fromHex('000102030405060708090a0b0c0d0e0f')
-  const gcmSalt = Uint8Array.fromHex('517569642070726f2071756f')
-  const rtpHeader = Uint8Array.fromHex('8040f17b8041f8d35501a0b2')
+  const gcmKey = fromHex('000102030405060708090a0b0c0d0e0f')
+  const gcmSalt = fromHex('517569642070726f2071756f')
+  const rtpHeader = fromHex('8040f17b8041f8d35501a0b2')
   const gallia = textEncoder.encode('Gallia est omnis divisa in partes tres')
   const plainRtp = concatBytes([rtpHeader, gallia])
 
@@ -67,7 +67,7 @@ test('@dgram/srtp matches official IETF RFC 3711 Appendix B.3 KDF and RFC 7714 S
   using rx = new SrtpSession({ profile: SRTP_AEAD_AES_128_GCM, localSessionKeys: sessionKeys, remoteSessionKeys: sessionKeys })
 
   const protectedPkt = tx.protectRtp(plainRtp)
-  assert.equal(protectedPkt.toHex(), expectedProtectedHex)
+  assert.equal(toHex(protectedPkt), expectedProtectedHex)
   assert.equal(tx.txKeys, undefined)
   assert.equal(tx.rxKeys, undefined)
 

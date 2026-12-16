@@ -1,6 +1,6 @@
 # `@dgram/rtc`
 
-Zero-dependency `RTCPeerConnection` and `RTCDataChannel` built on `EventTarget`, `node:dgram`, and `node:crypto` for Node.js `>= 26.0.0`.
+Zero-dependency `RTCPeerConnection` and `RTCDataChannel` built on `EventTarget`, `node:dgram`, and `node:crypto` for Node.js `>= 24.0.0`.
 
 ## Implemented Specifications
 

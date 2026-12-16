@@ -68,8 +68,7 @@ function encodeCommonName (commonName) {
 }
 
 export function computeCertFingerprint (certDer) {
-  const digest = new Uint8Array(crypto.createHash('sha256').update(certDer).digest())
-  return digest.toHex().toUpperCase().match(/.{2}/g).join(':')
+  return crypto.createHash('sha256').update(certDer).digest('hex').toUpperCase().match(/.{2}/g).join(':')
 }
 
 export function generateSelfSignedCertificate (options = {}) {
