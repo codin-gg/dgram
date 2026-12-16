@@ -15,7 +15,7 @@
     "lint": "eslint",
     "fuzz": "yieldx -p 2 test/*.fuzz.js",
     "lcov": "node --test --experimental-test-coverage --test-coverage-include='packages/*/src/**/*.js' --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=lcov.info test/*.test.js",
-    "test": "node --test --experimental-test-coverage --test-coverage-include='packages/*/src/**/*.js' --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=90 test/*.test.js",
+    "test": "node --test --experimental-test-coverage --test-coverage-include='packages/*/src/**/*.js' --test-coverage-lines=100 --test-coverage-functions=100 --test-coverage-branches=98 test/*.test.js",
     "test:browser": "node --test test/*.browser.js",
     "version": "node scripts/version.js"
   },

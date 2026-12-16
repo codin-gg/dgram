@@ -13,8 +13,12 @@ import {
   defaultCreateIceSocket,
   defaultDiscoverIceAddresses,
   formChecklist,
+  getSocketFamily,
+  normalizeRemoteCandidate,
   parseIceServers,
-  parseStunServer
+  parseStunServer,
+  sendConnectivityCheck,
+  transmitOnPair
 } from '@dgram/ice'
 import { formatCandidate, parseCandidate, parseSdp } from '@dgram/sdp'
 import {
@@ -888,4 +892,235 @@ test('@dgram/ice peer-reflexive (prflx) symmetric NAT discovery, bind errors, TU
   v6Agent.addRemoteCandidate({ address: '2001:db8::1', port: 5000 })
   assert.equal(v6Agent.remoteCandidates.length, 1)
   assert.equal(v6Agent.remoteCandidates[0].address, '2001:db8::1')
+
+  // Additional deterministic edge coverage across gather.js, checks.js, agent.js, and candidate.js:
+  // 1) getSocketFamily, parseIceServers, normalizeRemoteCandidate & formChecklist relay-replacement branches
+  assert.equal(getSocketFamily(null), null)
+  assert.equal(getSocketFamily({ address: () => ({ family: 'IPv6' }) }), 'IPv6')
+  assert.equal(getSocketFamily({ address: () => null, type: 'udp4' }), 'IPv4')
+  assert.equal(getSocketFamily({}), null)
+  assert.deepEqual(parseIceServers([{ urls: 123 }, { urls: [null, 'stun:127.0.0.1:3478'] }]).stunServers.length, 1)
+  assert.equal(normalizeRemoteCandidate({ address: 123, port: 5000 }), null)
+  const relayUpgrade = formChecklist(
+    [
+      { foundation: 'h1', priority: 100, address: '203.0.113.50', port: 50000, type: 'srflx', baseAddress: '203.0.113.50', basePort: 50000 },
+      { foundation: 'r1', priority: 10, address: '203.0.113.50', port: 50000, type: 'relay', baseAddress: '203.0.113.50', basePort: 50000 }
+    ],
+    [{ foundation: 'rem', priority: 100, address: '198.51.100.2', port: 6000, type: 'host' }],
+    true
+  )
+  assert.equal(relayUpgrade[0].local.type, 'relay')
+
+  // 2) True frozen pair unfreezing in #paceTick (lines 214-216) when both same-foundation pairs exist before startChecks()
+  const fz2 = new IceAgent({
+    localUfrag: 'fz2Loc00',
+    localPwd: 'fz2LocPwd000000000000000',
+    taMs: 10,
+    rtoMs: 100,
+    socket: extSock,
+    timers: clock
+  })
+  fz2.remoteCandidates.push(
+    { foundation: 'same', component: 1, protocol: 'udp', priority: 2000, address: '10.8.0.2', port: 5000, type: 'host' },
+    { foundation: 'same', component: 1, protocol: 'udp', priority: 1000, address: '10.8.0.3', port: 5001, type: 'host' }
+  )
+  fz2.addLocalCandidate({ foundation: 'f1', component: 1, protocol: 'udp', priority: 2000, address: '10.8.0.1', port: 4000, type: 'host' })
+  fz2.setRemoteCredentials({ remoteUfrag: 'fz2Rem00', remotePwd: 'fz2RemPwd000000000000000' })
+  // Tick 1 put pair[0] in-progress while pair[1] remained 'frozen'; advancing taMs=10 unfreezes pair[1] in #paceTick!
+  assert.equal(fz2.checklist[0].state, 'in-progress')
+  assert.equal(fz2.checklist[1].state, 'frozen')
+  clock.advance(10)
+  assert.equal(fz2.checklist[1].state, 'in-progress')
+  fz2.close()
+  fz2.startChecks() // no-op when closed
+
+  // 3) Direct 487 Role Conflict error responses (both directions while agent.role === check.sentRole),
+  //    forged MI on check response, non-487 error response clearing nominatingPair, & foundation unfreezing on BindingResponse
+  for (const startRole of ['controlling', 'controlled']) {
+    let lastCheckWire = null
+    const rcSock = Object.assign(new EventEmitter(), {
+      send: (bytes) => { lastCheckWire = bytes },
+      close: () => {}
+    })
+    using rcAgent = new IceAgent({
+      role: startRole,
+      localUfrag: 'rcLocUfr',
+      localPwd: 'rcLocPassword00000000000',
+      remoteUfrag: 'rcRemUfr',
+      remotePwd: 'rcRemPassword00000000000',
+      socket: rcSock,
+      timers: clock
+    })
+    rcAgent.remoteCandidates.push(
+      { foundation: 'same', component: 1, protocol: 'udp', priority: 2000, address: '10.9.0.2', port: 5000, type: 'host' },
+      { foundation: 'same', component: 1, protocol: 'udp', priority: 1000, address: '10.9.0.3', port: 5001, type: 'host' },
+      { foundation: 'other', component: 1, protocol: 'udp', priority: 500, address: '10.9.0.4', port: 5002, type: 'host' }
+    )
+    rcAgent.addLocalCandidate({ foundation: 'f1', component: 1, protocol: 'udp', priority: 2000, address: '10.9.0.1', port: 4000, type: 'host' })
+    // Make pair for 'other' frozen too so BindingResponse tests both matching & non-matching frozen foundations!
+    rcAgent.setRemoteCredentials({ remoteUfrag: 'rcRemUfr', remotePwd: 'rcRemPassword00000000000' })
+    rcAgent.checklist[2].state = 'frozen'
+
+    const sentDec = decodeStun(lastCheckWire)
+    // Forged MI response for active txId is rejected by consumePendingCheck
+    assert.equal(rcAgent.handlePacket(encodeStun({
+      type: STUN_BINDING_RESPONSE,
+      transactionId: sentDec.transactionId,
+      integrityKey: 'wrongRemotePassword00000',
+      fingerprint: true
+    }), { address: '10.9.0.2', port: 5000 }), null)
+
+    // Genuine 487 Role Conflict flips agent.role inside handleErrorResponse (lines 187-188)!
+    rcAgent.handlePacket(encodeStun({
+      type: STUN_BINDING_ERROR_RESPONSE,
+      transactionId: sentDec.transactionId,
+      attributes: { errorCode: { code: 487, reason: 'Role Conflict' } },
+      integrityKey: 'rcRemPassword00000000000',
+      fingerprint: true
+    }), { address: '10.9.0.2', port: 5000 })
+    assert.equal(rcAgent.role, startRole === 'controlling' ? 'controlled' : 'controlling')
+
+    // Complete the re-queued check -> unfreezes 'same' foundation pair, leaves 'other' frozen, and if controlling sends nominating check
+    const retriedDec = decodeStun(lastCheckWire)
+    rcAgent.handlePacket(encodeStun({
+      type: STUN_BINDING_RESPONSE,
+      transactionId: retriedDec.transactionId,
+      attributes: { xorMappedAddress: { address: '10.9.0.1', port: 4000 } },
+      integrityKey: 'rcRemPassword00000000000',
+      fingerprint: true
+    }), { address: '10.9.0.2', port: 5000 })
+    assert.equal(rcAgent.checklist.find((p) => p.remote.port === 5001).state, 'waiting')
+
+    if (rcAgent.role === 'controlling') {
+      // Fail the nominating check with a non-487 error (400) so clearNominatingIf clears #nominatingPair!
+      const nomDec = decodeStun(lastCheckWire)
+      rcAgent.handlePacket(encodeStun({
+        type: STUN_BINDING_ERROR_RESPONSE,
+        transactionId: nomDec.transactionId,
+        attributes: { errorCode: { code: 400, reason: 'Bad Request' } },
+        integrityKey: 'rcRemPassword00000000000',
+        fingerprint: true
+      }), { address: '10.9.0.2', port: 5000 })
+    }
+  }
+
+  // 4) Close-during-TURN-allocate (gather.js lines 173-175), TURN allocate without mappedAddress,
+  //    STUN gather response without xorMappedAddress, empty discoverAddresses, TURN channel-bind failure (.catch) & viaTurn role conflict
+  for (const closeDuringTurn of [true, false]) {
+    let sockIdx = 0
+    let turnAllocatedHook = null
+    const turnGatherAgent = new IceAgent({
+      localUfrag: 'tgLocUfr',
+      localPwd: 'tgLocPassword00000000000',
+      tieBreaker: 999n,
+      iceServers: [
+        { urls: 'stun:203.0.113.1:3478' },
+        { urls: 'turn:203.0.113.2:3478', username: 'alice', credential: 'pw' }
+      ],
+      discoverAddresses: () => [],
+      timers: clock,
+      createSocket: () => {
+        const idx = sockIdx++
+        const s = new EventEmitter()
+        s.bind = (_p, _a, cb) => queueMicrotask(cb)
+        s.address = () => ({ address: '0.0.0.0', port: 45000 + idx, family: 'IPv4' })
+        s.close = () => { throw new Error('close ignored') }
+        s.send = (bytes, port) => {
+          if (port === 3478 && idx === 0) {
+            // STUN gather response WITHOUT xorMappedAddress
+            const req = decodeStun(bytes)
+            queueMicrotask(() => s.emit('message', encodeStun({ type: STUN_BINDING_RESPONSE, transactionId: req.transactionId }), { address: '203.0.113.1', port: 3478 }))
+          } else if (idx > 0) {
+            const msg = decodeTurnMessage(bytes)
+            if (msg && msg.type === TURN_ALLOCATE_REQUEST) {
+              queueMicrotask(() => {
+                // Allocate response WITHOUT xorMappedAddress (tests mappedAddress fallback in gather.js:176-177)
+                s.emit('message', encodeTurnMessage({
+                  type: TURN_ALLOCATE_RESPONSE,
+                  transactionId: msg.transactionId,
+                  attributes: { xorRelayedAddress: { address: '203.0.113.99', port: 55000 }, lifetime: 60 }
+                }))
+                if (turnAllocatedHook) turnAllocatedHook()
+              })
+            } else if (msg && msg.type === TURN_CHANNEL_BIND_REQUEST) {
+              // Fail ChannelBind with 403 to cover checks.js line 39 `.catch(() => {})`!
+              queueMicrotask(() => {
+                s.emit('message', encodeTurnMessage({
+                  type: 0x0119,
+                  transactionId: msg.transactionId,
+                  attributes: { errorCode: { code: 403, reason: 'Forbidden' } }
+                }))
+              })
+            }
+          }
+        }
+        return s
+      }
+    })
+    if (closeDuringTurn) {
+      turnAllocatedHook = () => turnGatherAgent.close()
+      await turnGatherAgent.gatherCandidates()
+      assert.equal(turnGatherAgent.state, 'closed')
+    } else {
+      const cands = await turnGatherAgent.gatherCandidates()
+      assert.equal(cands.length, 1)
+      assert.equal(cands[0].raddr, '127.0.0.1')
+      // Add a host candidate too so checklist has BOTH host and relay pairs when viaTurn packet arrives!
+      turnGatherAgent.addLocalCandidate({ foundation: 'h1', component: 1, protocol: 'udp', priority: 9000, address: '127.0.0.1', port: 45000, type: 'host' })
+      turnGatherAgent.setRemoteCredentials({ remoteUfrag: 'remU', remotePwd: 'remPassword0000000000000' })
+      turnGatherAgent.addRemoteCandidate({ address: '198.51.100.77', port: 7777 })
+      const turn = turnGatherAgent.turnClients[0]
+      // Role conflict over viaTurn (controlling agent with tieBreaker 999n >= peer 100n) -> replyRoleConflict viaTurn!
+      const conflictReq = encodeStun({
+        type: STUN_BINDING_REQUEST,
+        attributes: { username: 'tgLocUfr:remU', iceControlling: 100n },
+        integrityKey: 'tgLocPassword00000000000',
+        fingerprint: true
+      })
+      assert.ok(turnGatherAgent.handlePacket(conflictReq, { address: '198.51.100.77', port: 7777 }, turn))
+      // Valid request viaTurn (hits getRelayTurn returning null for host pair and matching relay pair!)
+      const okViaTurn = encodeStun({
+        type: STUN_BINDING_REQUEST,
+        attributes: { username: 'tgLocUfr:remU', iceControlled: 100n, useCandidate: true },
+        integrityKey: 'tgLocPassword00000000000',
+        fingerprint: true
+      })
+      assert.ok(turnGatherAgent.handlePacket(okViaTurn, { address: '198.51.100.77', port: 7777 }, turn))
+      // Back-to-back transmitOnPair over relay exercises concurrent bindingPromises dedup + failed ChannelBind .catch()!
+      const relayPair = turnGatherAgent.checklist.find((p) => p.local.type === 'relay')
+      turnGatherAgent.nominatedPair = relayPair
+      turnGatherAgent.sendToPeer(new Uint8Array([1, 2]))
+      turnGatherAgent.sendToPeer(new Uint8Array([3, 4]))
+      await new Promise((resolve) => setImmediate(resolve))
+      turnGatherAgent.close()
+      // Post-close guards on transmitOnPair, sendConnectivityCheck & sendUdp
+      transmitOnPair({ agent: turnGatherAgent, bindingPromises: new Map() }, relayPair, new Uint8Array([1]))
+      sendConnectivityCheck({ agent: turnGatherAgent, pendingChecks: new Map() }, relayPair, false)
+      turnGatherAgent.sendUdp(new Uint8Array([1]), '127.0.0.1', 9000)
+    }
+  }
+
+  // IPv6 pair selection & throwing socket.send guard
+  const throwSock = Object.assign(new EventEmitter(), {
+    type: 'udp6',
+    send: () => { throw new Error('EHOSTUNREACH') },
+    close: () => {}
+  })
+  using v6Sel = new IceAgent({
+    role: 'controlled',
+    localUfrag: 'v6SelLoc',
+    localPwd: 'v6SelLocPwd0000000000000',
+    remoteUfrag: 'v6SelRem',
+    remotePwd: 'v6SelRemPwd0000000000000',
+    socket: throwSock,
+    timers: clock
+  })
+  v6Sel.addLocalCandidate({ foundation: 'v6h', component: 1, protocol: 'udp', priority: 2000, address: '2001:db8::1', port: 4000, type: 'host' })
+  v6Sel.addRemoteCandidate({ foundation: 'v6r', address: '2001:db8::2', port: 5000 })
+  v6Sel.handlePacket(encodeStun({
+    type: STUN_BINDING_REQUEST,
+    attributes: { username: 'v6SelLoc:v6SelRem', iceControlling: 1n, useCandidate: true },
+    integrityKey: 'v6SelLocPwd0000000000000',
+    fingerprint: true
+  }), { address: '2001:db8::2', port: 5000, family: 'IPv6' })
 })

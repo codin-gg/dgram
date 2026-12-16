@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import dgram from 'node:dgram'
 import { EventEmitter } from 'node:events'
-import { DEFAULT_RTC_TIMERS, RTCDataChannel, RTCPeerConnection, classifyPacket } from '@dgram/rtc'
+import { DEFAULT_RTC_TIMERS, DataChannelRegistry, RTCDataChannel, RTCPeerConnection, RtcTransport, classifyPacket } from '@dgram/rtc'
+import { PPID_BINARY, PPID_DCEP } from '@dgram/sctp'
+import { encodeStun, STUN_BINDING_REQUEST } from '@dgram/stun'
 import { generateSelfSignedCertificate } from '@dgram/dtls'
 import { parseSdp, serializeSdp } from '@dgram/sdp'
 
@@ -471,4 +473,176 @@ test('@dgram/rtc in-memory DI ports (createSocket, discoverAddresses, timers, ce
   assert.equal(earlyOpened, true)
   earlyA[Symbol.dispose]()
   earlyB[Symbol.dispose]()
+
+  // 5. Targeted coverage for DataChannelRegistry, RtcTransport, RTCDataChannel & RTCPeerConnection edge branches
+  using nullCfgPc = new RTCPeerConnection(null)
+  const emptyLabelDc = nullCfgPc.createDataChannel(null)
+  assert.equal(emptyLabelDc.label, '')
+  emptyLabelDc.close()
+  emptyLabelDc.close() // idempotent when already closed
+
+  // Direct DataChannelRegistry unit checks: sendData before SCTP established, malformed DCEP, unknown stream/PPID, auto-open on data, closeChannel while connecting
+  let mockSctp = null
+  const reg = new DataChannelRegistry(new EventTarget(), () => mockSctp)
+  const regDc = reg.create('reg-test')
+  assert.throws(() => reg.sendData(regDc, 'boom'), /SCTP transport is not connected/)
+  reg.closeChannel(regDc)
+  mockSctp = {
+    state: 'cookie-wait',
+    allocateStreamId: () => 4,
+    reserveStreamId: () => {},
+    sendMessage: () => {},
+    resetStream: () => {},
+    getBufferedAmount: () => 0
+  }
+  const midHandshakeDc = reg.create('mid-hs')
+  midHandshakeDc.close() // closes while sctp exists but state !== 'established'
+  assert.equal(midHandshakeDc.readyState, 'closed')
+
+  mockSctp.state = 'established'
+  const negAutoOpen = reg.create('neg-auto', { negotiated: true, id: 8 })
+  // Deliver message while negotiated channel is still 'connecting' (before microtask markOpen) -> auto-opens!
+  reg.onSctpMessage({ streamId: 8, ppid: PPID_BINARY, payload: new Uint8Array([1, 2]) })
+  assert.equal(negAutoOpen.readyState, 'open')
+  reg.onSctpMessage({ streamId: 8, ppid: PPID_DCEP, payload: new Uint8Array([0xff]) }) // malformed DCEP ignored
+  reg.onSctpMessage({ streamId: 999, ppid: PPID_BINARY, payload: new Uint8Array([1]) }) // unknown streamId ignored
+  reg.onSctpMessage({ streamId: 8, ppid: 999, payload: new Uint8Array([1]) }) // unknown PPID ignored
+  negAutoOpen.close()
+  reg.onSctpMessage({ streamId: 8, ppid: PPID_BINARY, payload: new Uint8Array([3]) }) // ignored when closing/closed after markClosed
+  reg.onStreamReset(8)
+  reg.onSctpMessage({ streamId: 8, ppid: PPID_BINARY, payload: new Uint8Array([4]) })
+
+  // Direct RtcTransport unit checks: post-bind socket error swallow, throwing send/close, pre-latched DTLS client start,
+  // probing with remoteEndpoint fallback, full-ICE sendToPeer fallback, and [Symbol.dispose]()
+  let capturedTransportSock = null
+  let probeCb = null
+  using directTr = new RtcTransport({
+    iceUfrag: 'trLocUfr',
+    icePwd: 'trLocPassword00000000000',
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.bind = (_p, _a, cb) => { capturedTransportSock = s; cb() }
+      s.address = () => ({ address: '127.0.0.1', port: 49999, family: 'IPv4' })
+      s.send = () => { throw new Error('EPERM send') }
+      s.close = () => { throw new Error('EBADF close') }
+      return s
+    },
+    discoverAddresses: () => ['127.0.0.1'],
+    timers: {
+      ...fakeTimers,
+      setInterval: (fn) => { probeCb = fn; return { unref () {} } }
+    },
+    onIceConnected: () => {},
+    onIceFailed: () => {}
+  })
+  await directTr.ensureSocketBound()
+  await directTr.ensureSocketBound() // already bound fast-return
+  // Emit post-bind UDP error -> swallowed cleanly by `socket.on('error', () => {})`!
+  capturedTransportSock.emit('error', new Error('ECONNREFUSED post-bind'))
+  // Pre-latch IceLite selectedPeer via incoming STUN Binding Request BEFORE startProtocols(dtlsRole: 'client')
+  directTr.setRemoteCredentials({ remoteUfrag: 'remUfr00', remotePwd: 'remPassword0000000000000' })
+  capturedTransportSock.emit('message', encodeStun({
+    type: STUN_BINDING_REQUEST,
+    attributes: { username: 'trLocUfr:remUfr00', useCandidate: true },
+    integrityKey: 'trLocPassword00000000000',
+    fingerprint: true
+  }), { address: '127.0.0.1', port: 51111 })
+  assert.ok(directTr.selectedPeer)
+
+  // Exercise startIceProbing remoteEndpoint fallback & closed probe tick
+  const probeTr = new RtcTransport({
+    iceUfrag: 'prLocUfr',
+    icePwd: 'prLocPassword00000000000',
+    timers: {
+      ...fakeTimers,
+      setInterval: (fn) => { probeCb = fn; return { unref () {} } }
+    },
+    onIceConnected: () => {},
+    onIceFailed: () => {}
+  })
+  probeTr.setRemoteCredentials({ remoteUfrag: 'prRemUfr', remotePwd: 'prRemPassword00000000000' })
+  probeTr.sendToPeer(new Uint8Array([1])) // no target no-op
+  probeTr.startIceProbing() // empty targets
+  probeTr.remoteEndpoint = { address: '127.0.0.1', port: 52222 }
+  probeTr.startIceProbing() // remoteEndpoint fallback target
+  probeTr.registerRemoteCandidate({ protocol: 'udp', address: '10.0.0.5', port: 5000 })
+  probeTr.registerRemoteCandidate({ protocol: 'udp', address: '127.0.0.1', port: 5001 }) // 127.0.0.1 preference override!
+  assert.equal(probeTr.remoteEndpoint.address, '127.0.0.1')
+  probeTr.close()
+  if (probeCb) probeCb() // tick after close stops probing cleanly
+
+  // Full-ICE transport sendToPeer fallback (with and without remoteEndpoint before pair selection) + bind error throwing close
+  using fullTr = new RtcTransport({
+    iceUfrag: 'flLocUfr',
+    icePwd: 'flLocPassword00000000000',
+    useFullIce: true,
+    timers: fakeTimers,
+    onIceConnected: () => {},
+    onIceFailed: () => {}
+  })
+  fullTr.sendToPeer(new Uint8Array([1])) // neither selectedPeer nor remoteEndpoint
+  fullTr.remoteEndpoint = { address: '127.0.0.1', port: 53333 }
+  fullTr.sendToPeer(new Uint8Array([1])) // falls back to sendUdp
+
+  await assert.rejects(() => new RtcTransport({
+    iceUfrag: 'erLocUfr',
+    icePwd: 'erLocPassword00000000000',
+    createSocket: () => {
+      const s = new EventEmitter()
+      s.close = () => { throw new Error('close boom') }
+      s.bind = () => queueMicrotask(() => s.emit('error', new Error('bind boom')))
+      return s
+    },
+    onIceConnected: () => {},
+    onIceFailed: () => {}
+  }).ensureSocketBound(), /bind boom/)
+
+  // Start protocols on directTr with selectedPeer already latched -> immediately starts DTLS client!
+  directTr.startProtocols({
+    dtlsRole: 'client',
+    certificate: certA,
+    remoteFingerprint: certB.fingerprint,
+    localSctpPort: 5000,
+    remoteSctpPort: 5000,
+    remoteIceLite: true,
+    reservedStreams: [],
+    callbacks: {
+      onInitSctp: () => {},
+      onError: () => {},
+      onDtlsClose: () => {},
+      onSctpConnect: () => {},
+      onSctpMessage: () => {},
+      onBufferedAmountChange: () => {},
+      onStreamReset: () => {},
+      onSctpClose: () => {},
+      onRtp: () => {},
+      onRtcp: () => {}
+    }
+  })
+  assert.equal(directTr.dtls.state, 'handshaking')
+  directTr[Symbol.dispose]()
+  capturedTransportSock.emit('message', new Uint8Array([22]), { address: '127.0.0.1', port: 51111 }) // post-close packet ignored
+
+  // Offerer explicitly setting `a=setup:active` in setLocalDescription (pc.js line 228 branch)
+  using activeOfferPc = new RTCPeerConnection({
+    certificate: certA,
+    createSocket: createVirtualSocket('10.10.0.91'),
+    discoverAddresses: () => ['10.10.0.91'],
+    timers: fakeTimers
+  })
+  using passiveAnswerPc = new RTCPeerConnection({
+    certificate: certB,
+    createSocket: createVirtualSocket('10.10.0.92'),
+    discoverAddresses: () => ['10.10.0.92'],
+    timers: fakeTimers
+  })
+  const ao = await activeOfferPc.createOffer()
+  const activeOfferSdp = ao.sdp.replace('a=setup:actpass', 'a=setup:active')
+  await activeOfferPc.setLocalDescription({ type: 'offer', sdp: activeOfferSdp })
+  await passiveAnswerPc.setRemoteDescription({ type: 'offer', sdp: activeOfferSdp })
+  const pa = await passiveAnswerPc.createAnswer()
+  await passiveAnswerPc.setLocalDescription(pa)
+  await activeOfferPc.setRemoteDescription(pa)
+  pump()
+  assert.equal(activeOfferPc.connectionState, 'connected')
 })

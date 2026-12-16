@@ -14,6 +14,7 @@ import {
   inspectOpusPacket,
   isRtcpPacket,
   openSrtpRtcp,
+  openSrtpRtp,
   parseRtpHeader,
   parseRtpPacket,
   rewriteRtpHeader,
@@ -442,4 +443,28 @@ test('@dgram/dtls EXTRACTOR-dtls_srtp & @dgram/rtc zero-codec 48kHz Opus RTP/RTC
   const rtcpSample = new Uint8Array([0x80, 200, 0, 1, 1, 2, 3, 4, 9, 9, 9, 9])
   assert.deepEqual(openSrtpRtcp(cmKeys, sealSrtpRtcp(cmKeys, rtcpSample, 0x01020304, 1)).packet, rtcpSample)
   assert.deepEqual(openSrtpRtcp(gcmKeys, sealSrtpRtcp(gcmKeys, rtcpSample, 0x01020304, 1)).packet, rtcpSample)
+
+  // Tampered auth tags & truncated packets across AEAD-GCM and AES-CM + ArrayBuffer / allowReplay branches
+  assert.equal(openSrtpRtp(cmKeys, new Uint8Array(12), new Uint8Array(4), 1, 0, 1), null)
+  const sealedGcmRtcp = sealSrtpRtcp(gcmKeys, rtcpSample, 0x01020304, 2)
+  const badGcmRtcp = new Uint8Array(sealedGcmRtcp); badGcmRtcp[10] ^= 0xff
+  assert.equal(openSrtpRtcp(gcmKeys, badGcmRtcp), null)
+  const sealedCmRtcp = sealSrtpRtcp(cmKeys, rtcpSample, 0x01020304, 2)
+  const badCmRtcp = new Uint8Array(sealedCmRtcp); badCmRtcp[badCmRtcp.byteLength - 1] ^= 0xff
+  assert.equal(openSrtpRtcp(cmKeys, badCmRtcp), null)
+
+  assert.equal(parseRtpHeader(new Uint8Array([0x00, 111, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1])), null)
+  assert.equal(parseRtpHeader(rtcpSample), null)
+
+  using abSession = new SrtpSession({
+    profile: SRTP_AEAD_AES_128_GCM,
+    localMasterKey: new Uint8Array(16),
+    localMasterSalt: new Uint8Array(12),
+    allowReplay: true
+  })
+  const encAbRtp = abSession.protectRtp(paddedRtp.buffer)
+  assert.ok(abSession.unprotectRtp(encAbRtp.buffer))
+  const encAbRtcp = abSession.protectRtcp(rtcpSample.buffer)
+  assert.ok(abSession.unprotectRtcp(encAbRtcp.buffer))
+  assert.ok(abSession.unprotectRtcp(encAbRtcp.buffer))
 })

@@ -231,15 +231,15 @@ export class RTCPeerConnection extends EventTarget {
 
     this.#setIceConnectionState(this.#transport.selectedPeer ? 'connected' : 'checking')
     this.#setConnectionState('connecting')
-    this.sctp = { state: 'connecting', maxMessageSize: this.#remoteParsed.maxMessageSize || 262144 }
+    this.sctp = { state: 'connecting', maxMessageSize: this.#remoteParsed.maxMessageSize }
 
     this.#transport.startProtocols({
       dtlsRole,
       isOfferer: this.localDescription.type === 'offer',
       certificate: this.#cert,
       remoteFingerprint: this.#remoteParsed.fingerprint.value,
-      localSctpPort: this.#localParsed.sctpPort || 5000,
-      remoteSctpPort: this.#remoteParsed.sctpPort || 5000,
+      localSctpPort: this.#localParsed.sctpPort,
+      remoteSctpPort: this.#remoteParsed.sctpPort,
       remoteIceLite: this.#remoteParsed.iceLite,
       reservedStreams: this.#channels.reservedStreamIds(),
       callbacks: {
@@ -262,10 +262,9 @@ export class RTCPeerConnection extends EventTarget {
         onStreamReset: (sid) => this.#channels.onStreamReset(sid),
         onSctpClose: () => this.#channels.closeAll(),
         onRtp: (packet) => {
-          const parsed = parseRtpPacket(packet)
-          if (!parsed) return
-          const opus = inspectOpusPacket(parsed.payload)
-          this.dispatchEvent(Object.assign(new Event('rtp'), { packet, header: parsed.header, payload: parsed.payload, opus }))
+          const { header, payload } = parseRtpPacket(packet)
+          const opus = inspectOpusPacket(payload)
+          this.dispatchEvent(Object.assign(new Event('rtp'), { packet, header, payload, opus }))
         },
         onRtcp: (packet) => this.dispatchEvent(Object.assign(new Event('rtcp'), { packet }))
       }

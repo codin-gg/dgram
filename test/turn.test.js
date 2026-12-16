@@ -7,6 +7,7 @@ import {
   TURN_ALLOCATE_ERROR_RESPONSE,
   TURN_ALLOCATE_REQUEST,
   TURN_ALLOCATE_RESPONSE,
+  TURN_CHANNEL_BIND_ERROR_RESPONSE,
   TURN_CHANNEL_BIND_REQUEST,
   TURN_CHANNEL_BIND_RESPONSE,
   TURN_CHANNEL_MAX,
@@ -20,6 +21,7 @@ import {
   TURN_SEND_INDICATION,
   TURN_TRANSPORT_UDP,
   TurnClient,
+  bindTurnSocket,
   decodeChannelData,
   decodeTurnMessage,
   defaultCreateTurnSocket,
@@ -552,4 +554,93 @@ test('@dgram/turn TurnClient virtual socket DI, error responses, timeouts, forge
   assert.ok(results.some((m) => m.includes('evicted')))
   assert.ok(results.some((m) => m.includes('closed')))
   assert.equal(clock.pendingCount(), 0)
+
+  // 4. Channel refresh failure error emission, re-bind timer replacement, IPv6/single permission, lifetime=0 & guard branches
+  const defClient = new TurnClient({ server: 'turn:127.0.0.1:3478', username: 'u', password: 'p' })
+  assert.equal(defClient.handlePacket(null), null)
+  defClient.close()
+  assert.equal(defClient.handlePacket(new Uint8Array([0x40, 0x00, 0x00, 0x00])), null)
+
+  await assert.rejects(() => bindTurnSocket(() => {
+    const s = new EventEmitter()
+    s.close = () => { throw new Error('close boom') }
+    s.bind = () => queueMicrotask(() => s.emit('error', new Error('bind boom')))
+    return s
+  }, () => {}), /bind boom/)
+
+  let lastSentTx = null
+  const edgeSent = []
+  const edgeClient = new TurnClient({
+    server: 'turn:203.0.113.10:3478',
+    username: 'alice',
+    password: 's3cr3tPass',
+    timers: clock,
+    sendPacket: (pkt) => {
+      edgeSent.push(pkt)
+      const dec = decodeTurnMessage(pkt)
+      if (dec) lastSentTx = dec.transactionId
+    }
+  })
+  // Truncated / unbound ChannelData & stray responses
+  assert.equal(edgeClient.handlePacket(new Uint8Array([0x40, 0x00])), null)
+  assert.equal(edgeClient.handlePacket(encodeChannelData(0x4005, new Uint8Array([1]))), null)
+  assert.equal(edgeClient.handlePacket(encodeTurnMessage({ type: TURN_ALLOCATE_RESPONSE })), null)
+
+  // Drive manual Allocate with lifetime=0 & no mappedAddress (exercises lifetime<=0 scheduleRefresh guard & mappedAddress fallback)
+  const allocZeroP = edgeClient.allocate()
+  await Promise.resolve()
+  edgeClient.handlePacket(encodeTurnMessage({
+    type: TURN_ALLOCATE_RESPONSE,
+    transactionId: lastSentTx,
+    attributes: { xorRelayedAddress: { address: '203.0.113.50', port: 50000 }, lifetime: 0 }
+  }))
+  const allocZeroRes = await allocZeroP
+  assert.equal(allocZeroRes.mappedAddress, null)
+  assert.equal(allocZeroRes.lifetime, 0)
+
+  // Refresh without lifetime attribute in response falls back to requested lifetime
+  const refNoLifeP = edgeClient.refresh(120)
+  edgeClient.handlePacket(encodeTurnMessage({ type: TURN_REFRESH_RESPONSE, transactionId: lastSentTx }))
+  assert.equal(await refNoLifeP, 120)
+
+  // Single peer object (non-array, omitted port) & duplicate peer IP deduplication
+  const permP = edgeClient.createPermission({ address: '198.51.100.88' })
+  edgeClient.handlePacket(encodeTurnMessage({ type: TURN_CREATE_PERMISSION_RESPONSE, transactionId: lastSentTx }))
+  await permP
+  const permDupP = edgeClient.createPermission([{ address: '198.51.100.88', port: 9 }, { address: '198.51.100.88', port: 10 }])
+  edgeClient.handlePacket(encodeTurnMessage({ type: TURN_CREATE_PERMISSION_RESPONSE, transactionId: lastSentTx }))
+  await permDupP
+
+  // Bind IPv6 peer channel twice (replaces existing channel refresh timer), then fail scheduled channel refresh at 480s
+  const v6Peer = { address: '2001:db8::77', port: 6000 }
+  const bind1 = edgeClient.bindChannel(v6Peer, 0x4001)
+  edgeClient.handlePacket(encodeTurnMessage({ type: TURN_CHANNEL_BIND_RESPONSE, transactionId: lastSentTx }))
+  await bind1
+  const bind2 = edgeClient.bindChannel(v6Peer, 0x4001)
+  // Non-response/non-error packet with matching txId is ignored before real response
+  assert.equal(edgeClient.handlePacket(encodeTurnMessage({ type: TURN_CHANNEL_BIND_REQUEST, transactionId: lastSentTx })), null)
+  edgeClient.handlePacket(encodeTurnMessage({ type: TURN_CHANNEL_BIND_RESPONSE, transactionId: lastSentTx }))
+  await bind2
+
+  const chRefreshErrs = []
+  edgeClient.on('error', (e) => chRefreshErrs.push(e))
+  clock.advance(480_000)
+  // Reject scheduled channel refresh without errorCode attribute (exercises code ?? 0 and reason || 'Error')
+  edgeClient.handlePacket(encodeTurnMessage({ type: TURN_CHANNEL_BIND_ERROR_RESPONSE, transactionId: lastSentTx }))
+  await new Promise((resolve) => queueMicrotask(resolve))
+  assert.ok(chRefreshErrs.some((e) => /TURN error 0: Error/.test(e.message)))
+
+  // Authenticated request rejects forged MESSAGE-INTEGRITY response
+  edgeClient.realm = 'turn.codin.gg'
+  edgeClient.nonce = 'n1'
+  edgeClient.ha1 = deriveLongTermKey('alice', 'turn.codin.gg', 's3cr3tPass')
+  const forgedRefP = edgeClient.refresh(60)
+  assert.equal(edgeClient.handlePacket(encodeTurnMessage({
+    type: TURN_REFRESH_RESPONSE,
+    transactionId: lastSentTx,
+    integrityKey: deriveLongTermKey('alice', 'turn.codin.gg', 'wrongPass')
+  })), null)
+  edgeClient.socket = { send () { throw new Error('send err') }, close () { throw new Error('close err') } }
+  edgeClient.close()
+  await assert.rejects(() => forgedRefP, /TurnClient closed/)
 })

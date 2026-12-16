@@ -8,9 +8,11 @@ import {
   STUN_BINDING_REQUEST,
   STUN_BINDING_RESPONSE,
   crc32,
+  bytesToIpv6,
   decodeStun,
   decodeXorMappedAddress,
   encodeStun,
+  encodeStunFrame,
   ipv4ToBytes,
   ipv6ToBytes,
   isStunPacket,
@@ -337,4 +339,32 @@ test('@dgram/stun IceLiteAgent enforces <= 64 FIFO cap on pendingTxCount and acc
   assert.equal(agent.pendingTxCount, 63)
   agent[Symbol.dispose]()
   assert.equal(agent.pendingTxCount, 0)
+
+  // Additional IPv6 shorthand, ArrayBuffer input, truncated TLV & IceLiteAgent guard branches
+  assert.equal(bytesToIpv6(ipv6ToBytes('::1').buffer), '0:0:0:0:0:0:0:1')
+  assert.equal(bytesToIpv6(ipv6ToBytes('2001:db8::')), '2001:db8:0:0:0:0:0:0')
+  const stunWire = encodeStun({ type: STUN_BINDING_REQUEST })
+  assert.equal(decodeStun(stunWire.buffer).type, STUN_BINDING_REQUEST)
+  // Valid 20B STUN header + 8B body claiming a 12B attribute (truncated TLV body)
+  const truncAttr = new Uint8Array(28)
+  truncAttr[1] = 1; truncAttr[3] = 8
+  truncAttr.set([0x21, 0x12, 0xa4, 0x42], 4)
+  truncAttr[21] = 0x06; truncAttr[23] = 12
+  assert.equal(decodeStun(truncAttr), null)
+
+  assert.throws(() => new IceLiteAgent())
+  using v6Lite = new IceLiteAgent({ localUfrag: 'v6LocUfr', localPwd: 'v6LocPassword12345678901' })
+  assert.equal(v6Lite.handlePacket(new Uint8Array([0xff, 0x00]), { address: '::1', port: 5000 }), null)
+  assert.equal(v6Lite.handlePacket(encodeStun({ type: STUN_BINDING_RESPONSE }), { address: '::1', port: 5000 }), null)
+  assert.equal(v6Lite.handlePacket(encodeStun({ type: STUN_BINDING_REQUEST }), { address: '::1', port: 5000 }), null)
+  const noUserReq = encodeStunFrame({ type: STUN_BINDING_REQUEST, integrityKey: 'v6LocPassword12345678901', fingerprint: true })
+  assert.equal(v6Lite.handlePacket(noUserReq, { address: '::1', port: 5000 }), null)
+  const v6ValidReq = encodeStun({
+    type: STUN_BINDING_REQUEST,
+    attributes: { username: 'v6LocUfr:remUfr', useCandidate: true },
+    integrityKey: 'v6LocPassword12345678901',
+    fingerprint: true
+  })
+  assert.ok(v6Lite.handlePacket(v6ValidReq, { address: '2001:db8::5', port: 5005 }))
+  assert.equal(v6Lite.selectedPeer.family, 'IPv6')
 })

@@ -105,6 +105,8 @@ test('@dgram/sdp validates invalid inputs and candidate edge cases', () => {
     formatCandidate('1 1 udp 2130706431 127.0.0.1 9000 typ host'),
     'candidate:1 1 udp 2130706431 127.0.0.1 9000 typ host'
   )
+  assert.equal(parseCandidate('a=candidate:1 1 udp 2130706431 127.0.0.1 9000 typ host').port, 9000)
+  assert.ok(formatCandidate({ address: '127.0.0.1', port: 9000 }).startsWith('candidate:1 1 udp '))
 
   assert.throws(() => parseSdp('not-sdp'), /Invalid SDP/)
   assert.throws(() => serializeSdp({ iceUfrag: '', icePwd: 'abc', fingerprint: 'AA' }), /iceUfrag/)

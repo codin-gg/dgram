@@ -5,8 +5,11 @@ import {
   CHANNEL_TYPE_PARTIAL_RELIABLE_REXMIT_UNORDERED,
   CHANNEL_TYPE_PARTIAL_RELIABLE_TIMED,
   CHUNK_ABORT,
+  CHUNK_COOKIE_ECHO,
+  CHUNK_DATA,
   CHUNK_HEARTBEAT,
   CHUNK_HEARTBEAT_ACK,
+  CHUNK_INIT,
   CHUNK_RECONFIG,
   CHUNK_SACK,
   CHUNK_SHUTDOWN_ACK,
@@ -24,8 +27,11 @@ import {
   SctpReassembler,
   crc32c,
   crc32cSctp,
+  decodeDataChunk,
   decodeDcepMessage,
+  decodeInitChunk,
   decodeReconfigChunk,
+  decodeSackChunk,
   decodeSctpPacket,
   decodeUserPayload,
   encodeDataChannelAck,
@@ -599,4 +605,162 @@ test('@dgram/sctp deterministic fake-timer RTO recovery, deferred stream reset, 
     chunks: [wrapChunk(CHUNK_SHUTDOWN_ACK, 0, new Uint8Array(0))]
   }))
   assert.equal(sPeer.state, 'closed')
+
+  // Additional deterministic coverage:
+  // 1) SctpReassembler deliveredAboveCumAck Gap Ack Block + all-below-cumAck FIFO eviction + duplicate chunk drops
+  const reasm = new SctpReassembler({ maxReceiveChunks: 2 })
+  reasm.initPeerTsn(100)
+  // Duplicate <= cumAck (99) ignored
+  reasm.pushDataChunk({ tsn: 99, streamId: 0, streamSeq: 0, ppid: PPID_STRING, unordered: true, begin: true, end: true, userData: new Uint8Array([1]) })
+  // Out-of-order unordered chunk at TSN 101 (TSN 100 missing!) -> drains into deliveredAboveCumAck -> reported in SACK Gap Ack Block!
+  const u101 = { tsn: 101, streamId: 0, streamSeq: 0, ppid: PPID_STRING, unordered: true, begin: true, end: true, userData: new Uint8Array([65]) }
+  reasm.pushDataChunk(u101)
+  reasm.pushDataChunk(u101) // duplicate in receivedChunks ignored
+  assert.equal(reasm.drainReadyMessages().length, 1)
+  reasm.pushDataChunk(u101) // duplicate in deliveredAboveCumAck ignored
+  const sackDec = decodeSctpPacket(encodeSctpPacket({ chunks: [reasm.buildSackChunk()] })).chunks[0]
+  assert.deepEqual(sackDec.gapAckBlocks, [[2, 2]])
+
+  // Fill receivedChunks with 2 incomplete fragments at cumAck (100, 101) so all entries are <= cumAck when 102 arrives
+  const reasm2 = new SctpReassembler({ maxReceiveChunks: 2 })
+  reasm2.initPeerTsn(100)
+  reasm2.pushDataChunk({ tsn: 100, streamId: 0, streamSeq: 0, ppid: PPID_BINARY, unordered: false, begin: true, end: false, userData: new Uint8Array([1]) })
+  reasm2.pushDataChunk({ tsn: 101, streamId: 0, streamSeq: 0, ppid: PPID_BINARY, unordered: false, begin: false, end: false, userData: new Uint8Array([2]) })
+  reasm2.pushDataChunk({ tsn: 102, streamId: 0, streamSeq: 0, ppid: PPID_BINARY, unordered: false, begin: false, end: true, userData: new Uint8Array([3]) })
+  assert.equal(reasm2.cumulativeTsnAck, 102)
+
+  // 2) RE-CONFIG RTO timeout exhaustion, duplicate deferred incoming reqSeq, partial deferred remaining, & queued outbound resetStream deferral
+  const rcClock = createFakeTimers()
+  const rcQ = []
+  const pumpRc = () => {
+    while (rcQ.length > 0) {
+      const { dst, pkt } = rcQ.shift()
+      dst.handlePacket(pkt)
+    }
+  }
+  let capturedCookieEcho = null
+  const rcPeers = {}
+  rcPeers.c = new SctpAssociation({
+    isDtlsClient: true,
+    maxPayloadSize: 4,
+    maxInFlightChunks: 1,
+    rtoMs: 100,
+    maxRetransmits: 1,
+    timers: rcClock,
+    sendPacket: (pkt) => {
+      const dec = decodeSctpPacket(pkt)
+      if (dec.chunks.some((ch) => ch.type === CHUNK_COOKIE_ECHO)) capturedCookieEcho = pkt
+      rcQ.push({ dst: rcPeers.s, pkt })
+    }
+  })
+  rcPeers.s = new SctpAssociation({
+    isDtlsClient: false,
+    rtoMs: 100,
+    maxRetransmits: 1,
+    timers: rcClock,
+    sendPacket: (pkt) => rcQ.push({ dst: rcPeers.c, pkt })
+  })
+  rcPeers.c.start()
+  rcPeers.c.start() // idempotent when not closed
+  pumpRc()
+  assert.equal(rcPeers.c.state, 'established')
+
+  // Replay valid COOKIE-ECHO onto already-established server (exercises association.js line 193 duplicate COOKIE-ECHO path!)
+  assert.ok(capturedCookieEcho)
+  rcPeers.s.handlePacket(capturedCookieEcho)
+  pumpRc()
+  assert.equal(rcPeers.s.state, 'established')
+
+  // Enqueue 8-byte ArrayBuffer message with maxPayloadSize=4 & maxInFlightChunks=1 -> 1 chunk inFlight, 1 chunk in outboundQueue!
+  // Calling resetStream(0) while outboundQueue still has stream 0 defers RE-CONFIG (exercises outbound.js hasQueuedForStream & reconfig.js readyStreams.length===0)
+  rcPeers.c.sendMessage(0, PPID_BINARY, new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer)
+  rcPeers.c.resetStream(0)
+  rcPeers.c.resetStream(0) // duplicate local resetStream ignored
+  pumpRc()
+
+  // Inject deferred Outgoing SSN Reset Request on server with sendNextTsn = futureTsn + 1 (and send duplicate reqSeq!),
+  // then deliver 1 DATA chunk (futureTsn) so processDeferredIncoming keeps req in `remaining` (lines 119-120)!
+  const futureTsn = rcPeers.c.nextTsn
+  const defResetChunk = encodeOutgoingSsnResetChunk({
+    reconfigRequestSeq: rcPeers.c.localInitialTsn + 50,
+    reconfigResponseSeq: rcPeers.s.localInitialTsn - 1,
+    sendNextTsn: tsnAdd(futureTsn, 1),
+    streams: [2]
+  })
+  const defPkt = encodeSctpPacket({ verificationTag: rcPeers.s.localTag, chunks: [defResetChunk] })
+  rcPeers.s.handlePacket(defPkt)
+  rcPeers.s.handlePacket(defPkt) // duplicate reqSeq in pendingIncomingResets ignored!
+  // Now send 1 DATA chunk (TSN = futureTsn < futureTsn + 1) -> processDeferredIncoming hits `remaining.push(req)`!
+  rcPeers.c.sendMessage(2, PPID_BINARY, new Uint8Array([9]))
+  pumpRc()
+  // Also send duplicate already-processed Outgoing SSN Reset Request (tsnLte <= lastPeerReconfigReqSeq)
+  const oldResetChunk = encodeOutgoingSsnResetChunk({
+    reconfigRequestSeq: rcPeers.c.localInitialTsn,
+    reconfigResponseSeq: rcPeers.s.localInitialTsn - 1,
+    sendNextTsn: futureTsn,
+    streams: [0]
+  })
+  rcPeers.s.handlePacket(encodeSctpPacket({ verificationTag: rcPeers.s.localTag, chunks: [oldResetChunk] }))
+  pumpRc()
+
+  // Blackhole RE-CONFIG on rcPeers.c and advance clock past maxRetransmits=1 -> 'SCTP stream reconfiguration timed out'!
+  rcPeers.c.sendPacket = () => {}
+  let rcTimeoutErr = null
+  rcPeers.c.on('error', (e) => { rcTimeoutErr = e })
+  rcPeers.c.resetStream(4)
+  rcClock.advance(100) // retry 1
+  assert.equal(rcTimeoutErr, null)
+  rcClock.advance(200) // exceeds maxRetransmits=1 -> fails!
+  assert.ok(rcTimeoutErr)
+  assert.match(rcTimeoutErr.message, /reconfiguration timed out/)
+
+  // Bundled HEARTBEAT + ABORT chunk packet closes rcPeers.s without sending reply after close, plus association/chunk/dcep malformed guards
+  rcPeers.s.handlePacket(encodeSctpPacket({
+    verificationTag: rcPeers.s.localTag,
+    chunks: [wrapChunk(CHUNK_HEARTBEAT, 0, new Uint8Array([1, 2, 3, 4])), wrapChunk(CHUNK_ABORT, 0, new Uint8Array(0))]
+  }))
+  assert.equal(rcPeers.s.state, 'closed')
+
+  assert.throws(() => new SctpAssociation())
+  const guardAssoc = new SctpAssociation({ sendPacket: () => {} })
+  guardAssoc.handlePacket(new Uint8Array([1, 2, 3])) // malformed packet ignored
+  // INIT with non-zero verificationTag, INIT_ACK when closed, forged/short/wrong-tag COOKIE_ECHO, COOKIE_ACK when closed
+  const fakeInit = encodeSctpPacket({ verificationTag: 99, chunks: [decodeSctpPacket(capturedCookieEcho) ? wrapChunk(CHUNK_COOKIE_ECHO, 0, new Uint8Array(4)) : new Uint8Array(0)] })
+  guardAssoc.handlePacket(fakeInit)
+  // Valid INIT packet but verificationTag != 0
+  let initWire = null
+  const tmpInit = new SctpAssociation({ sendPacket: (p) => { initWire = p } })
+  tmpInit.start()
+  const initChunkBytes = initWire.subarray(12)
+  guardAssoc.handlePacket(encodeSctpPacket({ verificationTag: 123, chunks: [initChunkBytes] }))
+  guardAssoc.handlePacket(encodeSctpPacket({ verificationTag: guardAssoc.localTag, chunks: [wrapChunk(CHUNK_COOKIE_ECHO, 0, new Uint8Array(48))] }))
+  // Cookie signed by rcPeers.s (different secret) and cookie after localTag change
+  let srvInitAck = null
+  const cookieExtractor = new SctpAssociation({ isDtlsClient: false, sendPacket: (p) => { srvInitAck = p } })
+  cookieExtractor.handlePacket(initWire)
+  const extractedCookie = decodeSctpPacket(srvInitAck).chunks[0].stateCookie
+  cookieExtractor.localTag = (cookieExtractor.localTag + 1) >>> 0
+  cookieExtractor.handlePacket(encodeSctpPacket({ verificationTag: cookieExtractor.localTag, chunks: [wrapChunk(CHUNK_COOKIE_ECHO, 0, extractedCookie)] }))
+  assert.equal(cookieExtractor.state, 'closed')
+
+  // Malformed chunk & DCEP decoder boundaries
+  assert.equal(decodeDataChunk(3, new Uint8Array(4)), null)
+  assert.equal(decodeInitChunk(CHUNK_INIT, new Uint8Array(8)), null)
+  assert.equal(decodeInitChunk(CHUNK_INIT, new Uint8Array(16)), null)
+  const initWithTruncParam = new Uint8Array(24)
+  new DataView(initWithTruncParam.buffer).setUint32(0, 1, false)
+  new DataView(initWithTruncParam.buffer).setUint16(8, 1, false)
+  new DataView(initWithTruncParam.buffer).setUint16(10, 1, false)
+  new DataView(initWithTruncParam.buffer).setUint16(18, 20, false) // pLen=20 > remaining
+  assert.ok(decodeInitChunk(CHUNK_INIT, initWithTruncParam))
+  assert.equal(decodeSackChunk(new Uint8Array(4)), null)
+  assert.equal(decodeSackChunk(new Uint8Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, 0])), null)
+  assert.deepEqual(decodeReconfigChunk(new Uint8Array([0, 0x0d, 0, 20, 0, 0, 0, 0])).params, [])
+  assert.ok(decodeSctpPacket(initWire.buffer))
+  assert.equal(decodeSctpPacket(encodeSctpPacket({ chunks: [new Uint8Array([0, 0, 0, 2, 0, 0, 0, 0])] })), null)
+  assert.equal(decodeSctpPacket(encodeSctpPacket({ chunks: [wrapChunk(CHUNK_DATA, 0, new Uint8Array(4))] })), null)
+  assert.equal(decodeSctpPacket(encodeSctpPacket({ chunks: [wrapChunk(CHUNK_INIT, 0, new Uint8Array(4))] })), null)
+  assert.equal(decodeSctpPacket(encodeSctpPacket({ chunks: [wrapChunk(CHUNK_SACK, 0, new Uint8Array(4))] })), null)
+  const truncDcepOpen = new Uint8Array(12); truncDcepOpen[0] = DCEP_DATA_CHANNEL_OPEN; truncDcepOpen[9] = 10
+  assert.equal(decodeDcepMessage(truncDcepOpen), null)
 })
