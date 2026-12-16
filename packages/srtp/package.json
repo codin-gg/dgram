@@ -13,6 +13,18 @@
     "url": "git+https://github.com/codin-gg/dgram.git",
     "directory": "packages/srtp"
   },
+  "homepage": "https://github.com/codin-gg/dgram#readme",
+  "keywords": [
+    "webrtc",
+    "srtp",
+    "srtcp",
+    "rtp",
+    "rtcp",
+    "opus",
+    "aead-gcm",
+    "rfc3711",
+    "rfc5764"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },

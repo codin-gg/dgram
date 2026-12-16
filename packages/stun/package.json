@@ -13,6 +13,17 @@
     "url": "git+https://github.com/codin-gg/dgram.git",
     "directory": "packages/stun"
   },
+  "homepage": "https://github.com/codin-gg/dgram#readme",
+  "keywords": [
+    "webrtc",
+    "stun",
+    "ice",
+    "ice-lite",
+    "nat",
+    "rfc8489",
+    "dgram",
+    "udp"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },

@@ -13,6 +13,20 @@
     "url": "git+https://github.com/codin-gg/dgram.git",
     "directory": "packages/rtc"
   },
+  "homepage": "https://github.com/codin-gg/dgram#readme",
+  "keywords": [
+    "webrtc",
+    "rtcpeerconnection",
+    "rtcdatachannel",
+    "datachannel",
+    "p2p",
+    "dtls",
+    "sctp",
+    "ice",
+    "srtp",
+    "dgram",
+    "udp"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },

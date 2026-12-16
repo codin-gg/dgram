@@ -53,14 +53,20 @@ jobs:
 
 #           for (const pkg of TOPOLOGY) {
 #             const { version } = JSON.parse(readFileSync(`packages/${pkg}/package.json`, 'utf8'))
-#             const res = await fetch(`https://registry.npmjs.org/@dgram/${pkg}/latest`)
+#             const res = await fetch(`https://registry.npmjs.org/@dgram/${pkg}`)
 #             if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status} for @dgram/${pkg}`)
-#             const remote = res.status === 404 ? null : (await res.json()).version
-#             if (!remote || isNewer(version, remote)) {
-#               console.log(`Publishing @dgram/${pkg}@${version} (latest: ${remote ?? 'none'})`)
-#               execFileSync('npm', ['publish', `--workspace=@dgram/${pkg}`, '--access', 'public', '--provenance', '--tag', 'latest'], { stdio: 'inherit' })
+#             const doc = res.status === 404 ? null : await res.json()
+#             const published = doc ? Object.keys(doc.versions ?? {}) : []
+#             let remote = doc?.['dist-tags']?.latest ?? null
+#             for (const v of published) {
+#               if (!remote || isNewer(v, remote)) remote = v
+#             }
+#             if (!published.includes(version) && (!remote || isNewer(version, remote))) {
+#               const tag = parseVer(version).pre?.split('.')[0] || 'latest'
+#               console.log(`Publishing @dgram/${pkg}@${version} (highest: ${remote ?? 'none'}, tag: ${tag})`)
+#               execFileSync('npm', ['publish', `--workspace=@dgram/${pkg}`, '--access', 'public', '--provenance', '--tag', tag], { stdio: 'inherit' })
 #             } else {
-#               console.log(`Skipping @dgram/${pkg}@${version} (latest: ${remote})`)
+#               console.log(`Skipping @dgram/${pkg}@${version} (highest: ${remote})`)
 #             }
 #           }
 #           EOF

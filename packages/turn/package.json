@@ -13,6 +13,18 @@
     "url": "git+https://github.com/codin-gg/dgram.git",
     "directory": "packages/turn"
   },
+  "homepage": "https://github.com/codin-gg/dgram#readme",
+  "keywords": [
+    "webrtc",
+    "turn",
+    "stun",
+    "nat",
+    "relay",
+    "channeldata",
+    "rfc8656",
+    "dgram",
+    "udp"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },

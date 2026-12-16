@@ -13,6 +13,18 @@
     "url": "git+https://github.com/codin-gg/dgram.git",
     "directory": "packages/ice"
   },
+  "homepage": "https://github.com/codin-gg/dgram#readme",
+  "keywords": [
+    "webrtc",
+    "ice",
+    "stun",
+    "turn",
+    "nat-traversal",
+    "p2p",
+    "rfc8445",
+    "dgram",
+    "udp"
+  ],
   "engines": {
     "node": ">=24.0.0"
   },
