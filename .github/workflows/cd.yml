@@ -40,11 +40,18 @@ jobs:
           import { execFileSync } from 'node:child_process'
 
           const TOPOLOGY = ['sdp', 'stun', 'dtls', 'srtp', 'sctp', 'turn', 'ice', 'rtc']
-          const tuple = (v) => v.split('-', 1)[0].split('.').map(Number)
+          const parseVer = (v) => {
+            const [core, ...rest] = v.split('+', 1)[0].split('-')
+            return { nums: core.split('.').map(Number), pre: rest.length ? rest.join('-') : null }
+          }
           const isNewer = (local, remote) => {
-            const [a, b] = [tuple(local), tuple(remote)]
-            for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]
-            return false
+            const a = parseVer(local)
+            const b = parseVer(remote)
+            for (let i = 0; i < 3; i++) if (a.nums[i] !== b.nums[i]) return a.nums[i] > b.nums[i]
+            if (a.pre === b.pre) return false
+            if (a.pre === null) return true
+            if (b.pre === null) return false
+            return a.pre.localeCompare(b.pre, undefined, { numeric: true }) > 0
           }
 
           for (const pkg of TOPOLOGY) {
@@ -54,7 +61,7 @@ jobs:
             const remote = res.status === 404 ? null : (await res.json()).version
             if (!remote || isNewer(version, remote)) {
               console.log(`Publishing @dgram/${pkg}@${version} (latest: ${remote ?? 'none'})`)
-              execFileSync('npm', ['publish', `--workspace=@dgram/${pkg}`, '--access', 'public', '--provenance'], { stdio: 'inherit' })
+              execFileSync('npm', ['publish', `--workspace=@dgram/${pkg}`, '--access', 'public', '--provenance', '--tag', 'latest'], { stdio: 'inherit' })
             } else {
               console.log(`Skipping @dgram/${pkg}@${version} (latest: ${remote})`)
             }
