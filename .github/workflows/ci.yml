@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -24,6 +25,21 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+
+  lcov:
+    runs-on: ubuntu-latest
+    continue-on-error: true # reports coverage even when lower than test threshold
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+      - run: npm run lcov
+      - uses: coverallsapp/github-action@v2
+        with:
+          file: lcov.info
 
   test:
     needs: [lint]
@@ -40,25 +56,8 @@ jobs:
           cache: npm
 
       - run: npm ci
-
       - run: npm run test
       - run: npm run fuzz
 
       - uses: browser-actions/setup-chrome@v2
       - run: npm run test:browser
-
-      - uses: coverallsapp/github-action@v2
-        with:
-          file: lcov.info
-          flag-name: run-${{ matrix.node-version }}
-          parallel: true
-
-  stop:
-    needs: test
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: coverallsapp/github-action@v2
-        with:
-          parallel-finished: true
-          carryforward: "run-24,run-26"
