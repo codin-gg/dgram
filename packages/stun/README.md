@@ -44,3 +44,7 @@ using agent = new IceLiteAgent({
 const reply = agent.handlePacket(udpBytes, rinfo)
 if (reply) socket.send(reply, rinfo.port, rinfo.address)
 ```
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

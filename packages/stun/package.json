@@ -2,7 +2,8 @@
   "name": "@dgram/stun",
   "version": "0.0.0-draft.0",
   "description": "Zero-dependency RFC 8489 STUN Binding codec and ICE-Lite responder",
-  "license": "0BSD",
+  "license": "MIT",
+  "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
   "type": "module",
   "files": [
     "src"

@@ -56,3 +56,7 @@ using ice = new IceAgent({
 ## Limitations
 
 - Default socket gathering binds IPv4 UDP (`udp4`). ICE-TCP ([RFC 6544](https://datatracker.ietf.org/doc/html/rfc6544)) and `.local` mDNS hostname resolution are not implemented.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

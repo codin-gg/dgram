@@ -41,3 +41,7 @@ using srtp = SrtpSession.fromDtls(dtlsSession, {
 ## Limitations
 
 - Packet protection and header inspection only — no audio/video codec DSP, jitter buffering, or RTCP NACK/TWCC feedback generation.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

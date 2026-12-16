@@ -43,3 +43,7 @@ using turn = new TurnClient({
 ## Limitations
 
 - UDP TURN allocations only (`?transport=udp`). TURN over TCP and TURN over TLS (`turns:`) are not supported.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

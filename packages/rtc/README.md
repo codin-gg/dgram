@@ -69,3 +69,7 @@ using pc = new RTCPeerConnection({
 
 - `RTCDataChannel` and raw `sendRtp`/`onrtp` packet relay only; W3C `MediaStream`, `MediaStreamTrack`, `RTCRtpTransceiver`, and audio/video transcoding are not implemented.
 - UDP-only transport (`udp4` default socket factory); ICE-TCP and `turns:` are not supported.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

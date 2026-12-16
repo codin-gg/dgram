@@ -2,7 +2,8 @@
   "name": "dgram",
   "version": "0.0.0-draft.0",
   "private": true,
-  "license": "0BSD",
+  "license": "MIT",
+  "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
   "type": "module",
   "engines": {
     "node": ">=26.0.0"

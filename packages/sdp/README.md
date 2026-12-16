@@ -45,3 +45,7 @@ console.log(parsed.sctpPort, parsed.candidates[0])
 ## Limitations
 
 - Scoped to single-media `m=application` WebRTC DataChannel SDP (`UDP/DTLS/SCTP`). Audio/video `m=audio` and `m=video` codec negotiation (`a=rtpmap`, `a=fmtp`, `a=ssrc`) is not modeled.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

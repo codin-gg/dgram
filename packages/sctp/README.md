@@ -54,3 +54,7 @@ sctp.start()
 ## Limitations
 
 - Partial reliability (`PR-SCTP` `FORWARD-TSN` sender-side expiry/retransmit skipping) is advertised during `INIT` for browser compatibility, while outbound chunks are delivered reliably until acknowledged or association timeout.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

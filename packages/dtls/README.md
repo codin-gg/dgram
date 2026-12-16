@@ -46,3 +46,7 @@ using dtls = new DtlsSession({
 ## Limitations
 
 - Single cipher suite: `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (`0xC02B`) on `P-256` (`secp256r1`). RSA certificates, session tickets/resumption, and DTLS 1.3 ([RFC 9147](https://datatracker.ietf.org/doc/html/rfc9147)) are not supported.
+
+## License
+
+[MIT](https://github.com/codin-gg/dgram/blob/main/LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>

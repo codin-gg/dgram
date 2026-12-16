@@ -2,7 +2,8 @@
   "name": "@dgram/srtp",
   "version": "0.0.0-draft.0",
   "description": "Zero-dependency RFC 3711 / RFC 5764 / RFC 7714 SRTP & SRTCP AEAD-GCM and AES-CM engine",
-  "license": "0BSD",
+  "license": "MIT",
+  "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
   "type": "module",
   "files": [
     "src"

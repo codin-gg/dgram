@@ -2,7 +2,8 @@
   "name": "@dgram/turn",
   "version": "0.0.0-draft.0",
   "description": "Zero-dependency RFC 8656 TURN client and ChannelData codec",
-  "license": "0BSD",
+  "license": "MIT",
+  "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
   "type": "module",
   "files": [
     "src"

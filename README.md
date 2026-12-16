@@ -119,4 +119,4 @@ npm run test:browser
 
 ## License
 
-`0BSD`
+[MIT](./LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>
