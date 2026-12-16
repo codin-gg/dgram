@@ -67,8 +67,13 @@ function encodeCommonName (commonName) {
   return derSequence([derSet([attrTypeAndValue])])
 }
 
+const HEX_UPPER = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0').toUpperCase())
+
 export function computeCertFingerprint (certDer) {
-  return crypto.createHash('sha256').update(certDer).digest('hex').toUpperCase().match(/.{2}/g).join(':')
+  const digest = crypto.createHash('sha256').update(certDer).digest()
+  let out = HEX_UPPER[digest[0]]
+  for (let i = 1; i < 32; i++) out += ':' + HEX_UPPER[digest[i]]
+  return out
 }
 
 export function generateSelfSignedCertificate (options = {}) {
