@@ -1,8 +1,16 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
-const v = process.env.npm_new_version ?? JSON.parse(readFileSync('package.json', 'utf8')).version
+const rootPkg = JSON.parse(readFileSync('package.json', 'utf8'))
+const v = process.env.npm_new_version ?? rootPkg.version
 const lock = JSON.parse(readFileSync('package-lock.json', 'utf8'))
+
+lock.name = rootPkg.name
+lock.version = v
+if (lock.packages?.['']) {
+  lock.packages[''].name = rootPkg.name
+  lock.packages[''].version = v
+}
 
 const bump = (entry) => {
   entry.version = v

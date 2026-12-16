@@ -1,6 +1,6 @@
 {
   "name": "@dgram/ice",
-  "version": "0.1.0",
+  "version": "0.0.0-draft.0",
   "description": "Zero-dependency RFC 8445 Full ICE agent with STUN srflx and TURN relay support",
   "license": "0BSD",
   "type": "module",
@@ -20,8 +20,8 @@
     "./*": "./src/*.js"
   },
   "dependencies": {
-    "@dgram/sdp": "^0.1.0",
-    "@dgram/stun": "^0.1.0",
-    "@dgram/turn": "^0.1.0"
+    "@dgram/sdp": "^0.0.0-draft.0",
+    "@dgram/stun": "^0.0.0-draft.0",
+    "@dgram/turn": "^0.0.0-draft.0"
   }
 }

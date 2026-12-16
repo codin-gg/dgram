@@ -1,6 +1,6 @@
 {
   "name": "@dgram/sdp",
-  "version": "0.1.0",
+  "version": "0.0.0-draft.0",
   "description": "Zero-dependency WebRTC DataChannel SDP parser and serializer",
   "license": "0BSD",
   "type": "module",

@@ -1,6 +1,6 @@
 {
   "name": "@dgram/sctp",
-  "version": "0.1.0",
+  "version": "0.0.0-draft.0",
   "description": "Zero-dependency userland SCTP over DTLS and RFC 8832 DCEP",
   "license": "0BSD",
   "type": "module",

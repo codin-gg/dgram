@@ -1,6 +1,6 @@
 {
   "name": "@dgram/srtp",
-  "version": "0.1.0",
+  "version": "0.0.0-draft.0",
   "description": "Zero-dependency RFC 3711 / RFC 5764 / RFC 7714 SRTP & SRTCP AEAD-GCM and AES-CM engine",
   "license": "0BSD",
   "type": "module",
