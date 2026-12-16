@@ -1,6 +1,6 @@
 # `@dgram/dtls`
 
-Zero-dependency DTLS 1.2 WebRTC cryptographic transport over UDP for Node.js `>= 24.0.0`, built strictly on `node:crypto` and `Uint8Array`.
+Zero-dependency DTLS 1.2 WebRTC cryptographic transport over UDP for Node.js `>= 26.0.0`, built strictly on `node:crypto` and `Uint8Array`.
 
 ## Implemented Specifications
 
@@ -19,7 +19,7 @@ Zero-dependency DTLS 1.2 WebRTC cryptographic transport over UDP for Node.js `>=
 
 ### `DtlsSession` (`EventEmitter`)
 ```js
-const dtls = new DtlsSession({
+using dtls = new DtlsSession({
   role: 'client', // 'client' | 'server'
   certificate: generateSelfSignedCertificate(),
   remoteFingerprint: 'AA:BB:...', // verified against peer Certificate in constant-format SHA-256 check

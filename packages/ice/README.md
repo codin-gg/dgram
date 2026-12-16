@@ -1,6 +1,6 @@
 # `@dgram/ice`
 
-Zero-dependency Full ICE agent for Node.js `>= 24.0.0` implementing candidate gathering (`host`, `srflx`, `prflx`, `relay`), pair priority pruning, `Ta`-paced connectivity checks, `487 Role Conflict` resolution, and `USE-CANDIDATE` nomination.
+Zero-dependency Full ICE agent for Node.js `>= 26.0.0` implementing candidate gathering (`host`, `srflx`, `prflx`, `relay`), socket-family filtering, pair priority pruning, `Ta`-paced connectivity checks, `487 Role Conflict` resolution, and `USE-CANDIDATE` nomination.
 
 ## Implemented Specifications
 
@@ -11,7 +11,7 @@ Zero-dependency Full ICE agent for Node.js `>= 24.0.0` implementing candidate ga
 
 ### `IceAgent` (`EventEmitter`)
 ```js
-const ice = new IceAgent({
+using ice = new IceAgent({
   role: 'controlling', // 'controlling' | 'controlled'
   localUfrag,
   localPwd,

@@ -1,6 +1,6 @@
 # `@dgram/srtp`
 
-Zero-dependency SRTP & SRTCP cryptographic engine, RTP header codec/rewriter, and 48 kHz Opus TOC frame inspector for Node.js `>= 24.0.0`.
+Zero-dependency SRTP & SRTCP cryptographic engine, RTP header codec/rewriter, and 48 kHz Opus TOC frame inspector for Node.js `>= 26.0.0`.
 
 ## Implemented Specifications
 

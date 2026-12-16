@@ -1,6 +1,6 @@
 # `@dgram/rtc`
 
-Zero-dependency `RTCPeerConnection` and `RTCDataChannel` built on `EventTarget`, `node:dgram`, and `node:crypto` for Node.js `>= 24.0.0`.
+Zero-dependency `RTCPeerConnection` and `RTCDataChannel` built on `EventTarget`, `node:dgram`, and `node:crypto` for Node.js `>= 26.0.0`.
 
 ## Implemented Specifications
 
@@ -35,7 +35,7 @@ using pc = new RTCPeerConnection({
 - **DataChannels (`RTCDataChannel`):**
   - `const dc = pc.createDataChannel(label, { ordered = true, maxPacketLifeTime = null, maxRetransmits = null, protocol = '', negotiated = false, id = null })`
   - Properties: `label`, `ordered`, `maxPacketLifeTime`, `maxRetransmits`, `protocol`, `negotiated`, `id`, `readyState`, `binaryType` (`'arraybuffer'`), `bufferedAmount`, `bufferedAmountLowThreshold`
-  - Methods: `dc.send(stringOrBufferOrView)`, `dc.close()`, `dc[Symbol.dispose]()`
+  - Methods: `dc.send(stringOrArrayBufferOrView)`, `dc.close()`, `dc[Symbol.dispose]()`
   - Events / Handlers: `onopen`, `onmessage`, `onclose`, `onerror`, `onbufferedamountlow`
 - **Raw DTLS-SRTP Relay Hooks:**
   - `pc.srtp` — Connected `@dgram/srtp` `SrtpSession` (available once DTLS negotiates `use_srtp`).
@@ -52,7 +52,7 @@ using pc = new RTCPeerConnection({
 import { EventEmitter } from 'node:events'
 import { RTCPeerConnection } from '@dgram/rtc'
 
-const pc = new RTCPeerConnection({
+using pc = new RTCPeerConnection({
   createSocket: () => {
     const sock = new EventEmitter()
     sock.bind = (_port, _addr, cb) => queueMicrotask(cb)

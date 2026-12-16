@@ -1,14 +1,14 @@
 # `@dgram/*`
 
-Zero-dependency, pure ES2025+ Node.js datagram & WebRTC protocol stack built directly on `node:dgram` and `node:crypto`.
+Zero-dependency, pure ES2026 Node.js datagram & WebRTC protocol stack built directly on `node:dgram` and `node:crypto`.
 
-No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No build step. Pure `Uint8Array` + `DataView` wire codecs (`0` `node:buffer` imports in `src/`), native `#private` encapsulation, `[Symbol.dispose]()` lifecycle management, and deterministic dependency-injection ports.
+No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No build step. Pure `Uint8Array` + `DataView` wire codecs (`0` `node:buffer` imports anywhere in the repository), native `Uint8Array.prototype.toHex()` / `Uint8Array.fromHex()`, ES2025 Iterator Helpers, real `#private` encapsulation, `using` (`[Symbol.dispose]()`) lifecycle management, and deterministic dependency-injection ports.
 
 ---
 
 ## Requirements
 
-- **Runtime:** Node.js `>= 24.0.0` (verified on Node 24 LTS and Node 26)
+- **Runtime:** Node.js `>= 26.0.0`
 - **External Runtime Dependencies:** `0`
 
 ---
@@ -20,10 +20,10 @@ No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No bu
 | [`@dgram/sdp`](./packages/sdp) | [RFC 8866](https://datatracker.ietf.org/doc/html/rfc8866), [RFC 8839](https://datatracker.ietf.org/doc/html/rfc8839), [RFC 8841](https://datatracker.ietf.org/doc/html/rfc8841), [RFC 8122](https://datatracker.ietf.org/doc/html/rfc8122) | WebRTC DataChannel SDP parser, serializer, ICE credential generator, and `a=candidate` codec (`raddr`/`rport`, `sctp-port`). |
 | [`@dgram/stun`](./packages/stun) | [RFC 8489](https://datatracker.ietf.org/doc/html/rfc8489), [RFC 8445](https://datatracker.ietf.org/doc/html/rfc8445), [RFC 5769](https://datatracker.ietf.org/doc/html/rfc5769) | STUN `Binding` codec (`XOR-MAPPED-ADDRESS` IPv4/IPv6, `MESSAGE-INTEGRITY` HMAC-SHA1, `FINGERPRINT` CRC-32), shared TLV framing, and `IceLiteAgent`. |
 | [`@dgram/turn`](./packages/turn) | [RFC 8656](https://datatracker.ietf.org/doc/html/rfc8656), [RFC 8489](https://datatracker.ietf.org/doc/html/rfc8489) | TURN UDP client (`Allocate` with `401`/`438` long-term MD5 credential challenge, `Refresh`, `CreatePermission`, `ChannelBind` `0x4000..0x7FFF`, 4-byte `ChannelData`). |
-| [`@dgram/ice`](./packages/ice) | [RFC 8445](https://datatracker.ietf.org/doc/html/rfc8445), [RFC 8838](https://datatracker.ietf.org/doc/html/rfc8838) | Full ICE agent (`host`, `srflx`, `prflx`, `relay` gathering, pair priority sorting/pruning, `Ta`-paced checklist, `487 Role Conflict` resolution, `USE-CANDIDATE` nomination). |
+| [`@dgram/ice`](./packages/ice) | [RFC 8445](https://datatracker.ietf.org/doc/html/rfc8445), [RFC 8838](https://datatracker.ietf.org/doc/html/rfc8838) | Full ICE agent (`host`, `srflx`, `prflx`, `relay` gathering, socket-family filtering, pair priority sorting/pruning, `Ta`-paced checklist, `487 Role Conflict` resolution, `USE-CANDIDATE` nomination). |
 | [`@dgram/dtls`](./packages/dtls) | [RFC 6347](https://datatracker.ietf.org/doc/html/rfc6347), [RFC 7627](https://datatracker.ietf.org/doc/html/rfc7627), [RFC 5764](https://datatracker.ietf.org/doc/html/rfc5764), [RFC 8827](https://datatracker.ietf.org/doc/html/rfc8827) | DTLS 1.2 record/flight/reassembly engine (`TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` on `P-256`), ASN.1 DER X.509v3 certificate generator, mutual `CertificateVerify`, and `EXTRACTOR-dtls_srtp`. |
 | [`@dgram/srtp`](./packages/srtp) | [RFC 3711](https://datatracker.ietf.org/doc/html/rfc3711), [RFC 5764](https://datatracker.ietf.org/doc/html/rfc5764), [RFC 7714](https://datatracker.ietf.org/doc/html/rfc7714), [RFC 6716](https://datatracker.ietf.org/doc/html/rfc6716) | `SRTP_AEAD_AES_128_GCM` (`0x0007`) & `SRTP_AES128_CM_HMAC_SHA1_80` (`0x0001`) SRTP/SRTCP engine with 64-packet anti-replay windows, ROC estimation, RTP header rewriter, and 48 kHz Opus TOC inspector. |
-| [`@dgram/sctp`](./packages/sctp) | [RFC 9260](https://datatracker.ietf.org/doc/html/rfc9260), [RFC 8261](https://datatracker.ietf.org/doc/html/rfc8261), [RFC 6525](https://datatracker.ietf.org/doc/html/rfc6525), [RFC 8831](https://datatracker.ietf.org/doc/html/rfc8831), [RFC 8832](https://datatracker.ietf.org/doc/html/rfc8832) | Userland SCTP over DTLS (`CRC-32c` Castagnoli, signed 4-way `COOKIE-ECHO`, ordered/unordered `TSN` fragmentation & `SACK` fast-retransmit, stream reset `RE-CONFIG`) and DCEP (`PPID 50/51/53/56/57`). |
+| [`@dgram/sctp`](./packages/sctp) | [RFC 9260](https://datatracker.ietf.org/doc/html/rfc9260), [RFC 8261](https://datatracker.ietf.org/doc/html/rfc8261), [RFC 6525](https://datatracker.ietf.org/doc/html/rfc6525), [RFC 8831](https://datatracker.ietf.org/doc/html/rfc8831), [RFC 8832](https://datatracker.ietf.org/doc/html/rfc8832) | Userland SCTP over DTLS (`CRC-32c` Castagnoli, signed 4-way `COOKIE-ECHO`, bounded `TSN`/`SSN` fragmentation & `SACK` fast-retransmit, stream reset `RE-CONFIG`) and DCEP (`PPID 50/51/53/56/57`). |
 | [`@dgram/rtc`](./packages/rtc) | [W3C WebRTC 1.0](https://www.w3.org/TR/webrtc/), [RFC 7983](https://datatracker.ietf.org/doc/html/rfc7983) | `RTCPeerConnection` and `RTCDataChannel` (`EventTarget`) multiplexing STUN/ICE/TURN, DTLS 1.2, SCTP DataChannels, and DTLS-SRTP RTP/RTCP packets over `node:dgram`. |
 
 ---
@@ -33,7 +33,7 @@ No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No bu
 ```js
 import { RTCPeerConnection } from '@dgram/rtc'
 
-const pc = new RTCPeerConnection({
+using pc = new RTCPeerConnection({
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
 })
 
@@ -50,7 +50,25 @@ dc.onmessage = (event) => {
 const offer = await pc.createOffer()
 await pc.setLocalDescription(offer)
 // Exchange offer.sdp / answer.sdp + ICE candidates with a browser or Node peer.
-// Supports Explicit Resource Management (`using pc = new RTCPeerConnection()`) via [Symbol.dispose]().
+// Exiting the lexical `using` block automatically disposes sockets, timers, and DTLS/SCTP state.
+```
+
+---
+
+## When to Use `@dgram/*` (and Runnable Examples)
+
+Choose `@dgram/*` when you want direct, auditable WebRTC DataChannels, custom UDP transports, deterministic protocol tests, or lightweight encrypted Opus/RTP packet bridges in Node.js without pulling in a 50+ MB C++/Rust native addon:
+
+- **Node-to-Node UDP DataChannels & CLI/Agent Peers:** Zero-build P2P messaging, binary telemetry, and pre-negotiated control streams over `node:dgram` — see [`examples/01-loopback-datachannel.js`](./examples/01-loopback-datachannel.js).
+- **Browser-to-CLI / Local Devtools & IoT Gateways:** Stream low-latency browser `RTCDataChannel` messages directly into a Node.js process over Full ICE (`@dgram/ice`) without WebSocket TCP head-of-line blocking — see [`examples/02-browser-to-terminal.js`](./examples/02-browser-to-terminal.js).
+- **Sub-5ms Deterministic WebRTC Unit & Chaos Testing:** Inject virtual in-memory sockets and fake clocks to run full DTLS 1.2 + SCTP + DataChannel handshakes in `< 2ms` with zero OS sockets or wall-clock sleeps — see [`examples/03-sub-5ms-unit-testing.js`](./examples/03-sub-5ms-unit-testing.js).
+- **Zero-Codec Encrypted Opus / RTP Packet Bridges:** Terminate DTLS-SRTP, inspect 48 kHz Opus TOC headers, rewrite SSRC/sequence numbers, and forward encrypted audio packets across peers without transcoding — see [`examples/04-opus-srtp-bridge.js`](./examples/04-opus-srtp-bridge.js).
+
+```bash
+node examples/01-loopback-datachannel.js
+node examples/02-browser-to-terminal.js
+node examples/03-sub-5ms-unit-testing.js
+node examples/04-opus-srtp-bridge.js
 ```
 
 ---
@@ -59,12 +77,12 @@ await pc.setLocalDescription(offer)
 
 - **Zero Native Build Chain:** Installs instantaneously across Linux, macOS, Windows, containers, and CI runners without `node-gyp`, Python, CMake, or prebuilt binary downloads.
 - **Composable Protocol Layers:** Every package has strict layer boundaries and zero upward dependencies; use `@dgram/stun`, `@dgram/turn`, `@dgram/dtls`, `@dgram/srtp`, or `@dgram/sctp` independently in custom UDP protocols.
-- **Modern ES2025+ Encapsulation:** Pure `Uint8Array`/`DataView` wire buffers, real `#private` fields and methods, `Promise.withResolvers()`, and `[Symbol.dispose]()` on all lifecycle classes (`IceLiteAgent`, `TurnClient`, `IceAgent`, `DtlsSession`, `SrtpSession`, `SctpAssociation`, `RTCDataChannel`, `RTCPeerConnection`).
+- **Modern ES2026 Encapsulation:** Pure `Uint8Array`/`DataView` wire buffers (`toHex()` / `Uint8Array.fromHex()`, zero `node:buffer`), ES2025 Iterator Helpers, real `#private` fields and methods (including DTLS/SRTP key material), `Promise.withResolvers()`, and `using` (`[Symbol.dispose]()`) on all lifecycle classes (`IceLiteAgent`, `TurnClient`, `IceAgent`, `DtlsSession`, `SrtpSession`, `SctpAssociation`, `RTCDataChannel`, `RTCPeerConnection`).
 - **Deterministic Dependency Injection (`0ms` Sleeps):** Sockets (`createSocket`), network interface discovery (`discoverAddresses`), and clocks (`timers`) are injectable across every stateful class, allowing unit and chaos suites to simulate NATs, blackholes, packet loss, and exponential RTO backoff in milliseconds without real wall-clock timers.
 - **Multi-Tier Verification:**
   - Deterministic unit & wire-vector tests (`>= 95%` line/function and `>= 90%` branch coverage across all packages).
-  - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`571` permutations).
-  - Live wire-interop tests against real headless Chromium (`Browser Offers` and `Node Offers`, dynamic + negotiated channels, 64 KiB fragmented binary transfers).
+  - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`yieldx test/fuzz`, `571` permutations).
+  - Live wire-interop tests against real headless Chromium (`ice-lite` Browser/Node Offers and `{ iceMode: 'full' }` Full ICE, dynamic + negotiated channels, 64 KiB fragmented binary transfers).
 
 ---
 
@@ -84,19 +102,19 @@ await pc.setLocalDescription(offer)
 ## Verification
 
 ```bash
-# Lint with stock neostandard
+# Lint with neostandard (ES2026)
 npm run lint
 
-# Run deterministic unit & in-memory wire suite (Node 24 & Node 26)
+# Run deterministic unit & in-memory wire suite
 npm run test:unit
 
 # Run unit suite with >=95% line/function & >=90% branch coverage gate
 npm test
 
-# Run seeded yieldx codec-mutation & adversarial network chaos fuzzers
+# Run seeded yieldx codec-mutation & adversarial network chaos fuzzers ("yieldx test/fuzz")
 npm run test:fuzz
 
-# Run live headless Chromium WebRTC DataChannel wire-interop suites (v1 + v2)
+# Run live headless Chromium WebRTC DataChannel wire-interop suite (ice-lite + Full ICE)
 npm run test:browser
 ```
 

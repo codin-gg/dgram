@@ -1,6 +1,6 @@
 # `@dgram/turn`
 
-Zero-dependency TURN UDP client and 4-byte `ChannelData` wire codec for Node.js `>= 24.0.0`, built on shared STUN framing primitives from `@dgram/stun`.
+Zero-dependency TURN UDP client and 4-byte `ChannelData` wire codec for Node.js `>= 26.0.0`, built on shared STUN framing primitives from `@dgram/stun`.
 
 ## Implemented Specifications
 
@@ -11,7 +11,7 @@ Zero-dependency TURN UDP client and 4-byte `ChannelData` wire codec for Node.js 
 
 ### `TurnClient` (`EventEmitter`)
 ```js
-const turn = new TurnClient({
+using turn = new TurnClient({
   server: 'turn:203.0.113.2:3478?transport=udp', // or { address, port }
   username: 'alice',
   credential: 'secret', // or password: 'secret'
