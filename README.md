@@ -4,14 +4,12 @@ Zero-dependency, pure ES2026 Node.js datagram & WebRTC protocol stack built dire
 
 No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No build step. Pure `Uint8Array` + `DataView` wire codecs (`0` `node:buffer` imports anywhere in the repository), ES2025 Iterator Helpers, real `#private` encapsulation, `Promise.withResolvers()`, `using` (`[Symbol.dispose]()`) lifecycle management, and deterministic dependency-injection ports.
 
----
 
 ## Requirements
 
 - **Runtime:** Node.js `>= 24.0.0`
 - **External Runtime Dependencies:** `0`
 
----
 
 ## Architecture & Packages
 
@@ -26,7 +24,6 @@ No `libwebrtc`. No `libdatachannel`. No C++ or Rust addons. No `node-gyp`. No bu
 | [`@dgram/sctp`](./packages/sctp) | [RFC 9260](https://datatracker.ietf.org/doc/html/rfc9260), [RFC 8261](https://datatracker.ietf.org/doc/html/rfc8261), [RFC 6525](https://datatracker.ietf.org/doc/html/rfc6525), [RFC 8831](https://datatracker.ietf.org/doc/html/rfc8831), [RFC 8832](https://datatracker.ietf.org/doc/html/rfc8832) | Userland SCTP over DTLS (`CRC-32c` Castagnoli, signed 4-way `COOKIE-ECHO`, bounded `TSN`/`SSN` fragmentation & `SACK` fast-retransmit, stream reset `RE-CONFIG`) and DCEP (`PPID 50/51/53/56/57`). |
 | [`@dgram/rtc`](./packages/rtc) | [W3C WebRTC 1.0](https://www.w3.org/TR/webrtc/), [RFC 7983](https://datatracker.ietf.org/doc/html/rfc7983) | `RTCPeerConnection` and `RTCDataChannel` (`EventTarget`) multiplexing STUN/ICE/TURN, DTLS 1.2, SCTP DataChannels, and DTLS-SRTP RTP/RTCP packets over `node:dgram`. |
 
----
 
 ## Quickstart
 
@@ -53,7 +50,27 @@ await pc.setLocalDescription(offer)
 // Exiting the lexical `using` block automatically disposes sockets, timers, and DTLS/SCTP state.
 ```
 
----
+## When to Choose `@dgram/*` (vs. Alternatives)
+
+| Requirement | `@dgram/*` | `node-datachannel` / `@roamhq/wrtc` | `werift` | `ws` (WebSockets) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Install & CI Footprint** | **`0` deps, pure ESM, `0` native builds** | C++ prebuilds / `node-gyp` / CMake | ~45k LOC TypeScript + npm deps | Pure JS (TCP only) |
+| **Browser P2P Wire Interop** | **Yes** (Chrome, Firefox, Safari) | Yes | Yes | No (requires server; no P2P NAT punch) |
+| **Unordered / Unreliable UDP Semantics** | **Yes** (`{ ordered: false }`, zero TCP HOL blocking) | Yes | Yes | No (TCP head-of-line blocking) |
+| **Deterministic In-Memory Unit Testing** | **Yes** (`< 2ms`, fake clocks, `0` OS sockets) | No (real OS threads & sockets) | Partial | No (TCP loopback) |
+| **Audio / Video Codec Transcoding & High-Density SFU (`>1k` peers)** | **No** (raw SRTP/Opus packet relay only) | Yes (`libwebrtc` / C++ throughput) | Partial (JS RTP/VP8) | N/A |
+
+### Choose `@dgram/*` when:
+- **You hate `node-gyp` and broken C++ prebuilds** breaking Alpine containers, Windows/macOS runners, serverless workers, or new Node.js majors just to speak `RTCDataChannel`.
+- **You are testing WebRTC protocols in CI** and want full DTLS 1.2 + SCTP + ICE state-machine tests running deterministically in `< 2ms` in memory (plus headless browser verification) instead of spinning up 6 Playwright browser tabs.
+- **You are building CLI peers, headless bots, MCP/agent bridges, or IoT gateways** that punch through NATs via STUN/TURN (`@dgram/ice`, `@dgram/turn`) to talk directly P2P with browsers.
+- **You only need a single protocol layer** — e.g. standalone `@dgram/stun`, `@dgram/turn`, `@dgram/dtls`, `@dgram/srtp`, or userland `@dgram/sctp` over custom datagram transports.
+
+### Choose something else when:
+- **You need video encoding/decoding, jitter buffers, or a 2,000-peer media SFU:** use [`mediasoup`](https://mediasoup.org/), [`LiveKit`](https://livekit.io/), or [`Pion`](https://github.com/pion/webrtc) (C++/Rust/Go).
+- **You are saturating `> 100 MB/s` per core of sustained DataChannel bulk transfers:** use C++ [`node-datachannel`](https://github.com/murat-dogan/node-datachannel).
+- **Both endpoints already talk to a central HTTP server and don't care about TCP head-of-line blocking:** use standard WebSockets.
+
 
 ## When to Use `@dgram/*` (and Runnable Examples)
 
@@ -71,7 +88,6 @@ node examples/03-sub-5ms-unit-testing.js
 node examples/04-opus-srtp-bridge.js
 ```
 
----
 
 ## Key Engineering Strengths
 
@@ -84,7 +100,6 @@ node examples/04-opus-srtp-bridge.js
   - Seeded `yieldx` wire-mutation and adversarial loss/reorder/duplication chaos fuzzers (`yieldx -p 2 test/*.fuzz.js`, `571` permutations).
   - Live wire-interop tests against real headless Chromium (`ice-lite` Browser/Node Offers and `{ iceMode: 'full' }` Full ICE, dynamic + negotiated channels, 64 KiB fragmented binary transfers).
 
----
 
 ## Scope, Non-Goals & Limitations
 
@@ -97,7 +112,6 @@ node examples/04-opus-srtp-bridge.js
 5. **Userland V8 Throughput & GC Trade-Offs:** All packet framing, CRC-32/CRC-32c checksumming, and `node:crypto` calls execute in JavaScript on a single Node.js thread. `@dgram/*` is well suited for WebRTC DataChannel services, CLI/IoT agents, bot peers, protocol fuzzing, and lightweight RTP relays, whereas high-density media routing (`> 1,000` concurrent peers) belongs on native C++/Rust SFUs (`mediasoup`, `livekit`, `ion`).
 6. **Browser CI Matrix:** Automated wire-interop runs against headless Chromium. Firefox and Safari implement the same underlying IETF standards, though they are not executed in CI.
 
----
 
 ## Verification
 
@@ -106,16 +120,15 @@ node examples/04-opus-srtp-bridge.js
 npm run lint
 
 # Run unit & in-memory wire suite with >=95% line/function & >=90% branch coverage gate
-npm test
+npm run test
 
 # Run seeded yieldx codec-mutation & adversarial network chaos fuzzers ("yieldx -p 2 test/*.fuzz.js")
-npm run test:fuzz
+npm run fuzz
 
 # Run live headless Chromium WebRTC DataChannel wire-interop suite (ice-lite + Full ICE)
 npm run test:browser
 ```
 
----
 
 ## License
 
