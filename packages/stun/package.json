@@ -6,7 +6,9 @@
   "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
   "type": "module",
   "files": [
-    "src"
+    "src/",
+    "README.md",
+    "LICENSE"
   ],
   "repository": {
     "type": "git",
