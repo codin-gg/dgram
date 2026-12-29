@@ -1,6 +1,6 @@
 {
   "name": "@dgram/dtls",
-  "version": "0.0.0-draft.0",
+  "version": "0.1.0",
   "description": "Zero-dependency DTLS 1.2 WebRTC cryptographic transport over UDP",
   "license": "MIT",
   "author": "Ivo von Putzer Reibegg <ivo.putzer@gmail.com>",
