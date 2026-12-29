@@ -133,4 +133,4 @@ npm run test:browser
 
 ## License
 
-[MIT](./LICENSE) © Ivo von Putzer Reibegg <ivo.putzer@gmail.com>
+[MIT](./LICENSE)
