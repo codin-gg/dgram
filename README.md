@@ -81,12 +81,14 @@ Each example is a self-contained script demonstrating a distinct `@dgram/*` work
 - **Browser-to-CLI / Local Devtools & IoT Gateways:** Stream low-latency browser `RTCDataChannel` messages directly into a Node.js process over Full ICE (`@dgram/ice`) without WebSocket TCP head-of-line blocking — see [`examples/02-browser-to-terminal.js`](./examples/02-browser-to-terminal.js).
 - **Sub-5ms Deterministic WebRTC Unit & Chaos Testing:** Inject virtual in-memory sockets and fake clocks to run full DTLS 1.2 + SCTP + DataChannel handshakes in `< 2ms` with zero OS sockets or wall-clock sleeps — see [`examples/03-sub-5ms-unit-testing.js`](./examples/03-sub-5ms-unit-testing.js).
 - **Zero-Codec Encrypted Opus / RTP Packet Bridges:** Terminate DTLS-SRTP, inspect 48 kHz Opus TOC headers, rewrite SSRC/sequence numbers, and forward encrypted audio packets across peers without transcoding — see [`examples/04-opus-srtp-bridge.js`](./examples/04-opus-srtp-bridge.js).
+- **External STUN `srflx` NAT Discovery & Full-ICE DataChannels:** Query live public STUN servers (`stun.cloudflare.com`, `stun.l.google.com`) to gather `srflx` public address mappings (`raddr`/`rport`) and complete a Full-ICE DataChannel roundtrip — see [`examples/05-external-stun.js`](./examples/05-external-stun.js).
 
 ```bash
 node examples/01-loopback-datachannel.js
 node examples/02-browser-to-terminal.js
 node examples/03-sub-5ms-unit-testing.js
 node examples/04-opus-srtp-bridge.js
+node examples/05-external-stun.js
 ```
 
 
