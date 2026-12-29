@@ -2,13 +2,17 @@ name: cd
 
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: ['ci']
     types: [completed]
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -16,57 +20,181 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    environment: npm
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-node@v7
         with:
-          node-version: lts/*
+          node-version: 24
           registry-url: 'https://registry.npmjs.org'
-      - run: |
+          package-manager-cache: false
+      - run: npm ci
+      - name: Publish updated @dgram/* packages in topological order
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
           node --input-type=module <<'EOF'
-            console.log('::skipped::')
+          import { readdirSync, readFileSync, rmSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const parseVer = (v) => {
+            const [core, ...rest] = v.split('+', 1)[0].split('-')
+            return { nums: core.split('.').map(Number), pre: rest.length ? rest.join('-') : null }
+          }
+
+          const isNewer = (local, remote) => {
+            const a = parseVer(local)
+            const b = parseVer(remote)
+            for (let i = 0; i < 3; i++) if (a.nums[i] !== b.nums[i]) return a.nums[i] > b.nums[i]
+            if (a.pre === b.pre) return false
+            if (a.pre === null) return true
+            if (b.pre === null) return false
+            return a.pre.localeCompare(b.pre, undefined, { numeric: true }) > 0
+          }
+
+          // 1. Discover non-private workspaces & sort topologically via Kahn's algorithm
+          const byName = new Map()
+          for (const dir of readdirSync('packages').sort()) {
+            const pkg = JSON.parse(readFileSync(`packages/${dir}/package.json`, 'utf8'))
+            if (pkg.private) continue
+            const rawDeps = {
+              ...pkg.dependencies,
+              ...pkg.peerDependencies,
+              ...pkg.optionalDependencies
+            }
+            const internalDeps = Object.keys(rawDeps).filter((d) => d.startsWith('@dgram/'))
+            byName.set(pkg.name, {
+              name: pkg.name,
+              shortName: pkg.name.replace(/^@dgram\//, ''),
+              version: pkg.version,
+              files: pkg.files,
+              internalDeps
+            })
+          }
+
+          const inDegree = new Map()
+          const dependents = new Map()
+          for (const ws of byName.values()) {
+            inDegree.set(ws.name, 0)
+            dependents.set(ws.name, [])
+          }
+          for (const ws of byName.values()) {
+            for (const dep of ws.internalDeps) {
+              if (!byName.has(dep)) throw new Error(`Unknown internal dependency ${dep} in ${ws.name}`)
+              inDegree.set(ws.name, inDegree.get(ws.name) + 1)
+              dependents.get(dep).push(ws.name)
+            }
+          }
+
+          const queue = [...inDegree.entries()]
+            .filter(([, deg]) => deg === 0)
+            .map(([name]) => name)
+            .sort()
+          const ordered = []
+
+          while (queue.length > 0) {
+            const name = queue.shift()
+            ordered.push(byName.get(name))
+            for (const next of dependents.get(name).sort()) {
+              const deg = inDegree.get(next) - 1
+              inDegree.set(next, deg)
+              if (deg === 0) queue.push(next)
+            }
+          }
+
+          if (ordered.length !== byName.size) {
+            throw new Error('Cycle detected in @dgram/* workspace dependency graph')
+          }
+          console.log('Topological publish order:', ordered.map((w) => w.name).join(' -> '))
+
+          // 2. Upfront payload audit across all workspaces before publishing anything
+          const FORBIDDEN_PATH = /(?:^|\/)(?:\.github|test|coverage)\/|\.tgz$/
+          for (const ws of ordered) {
+            if (!Array.isArray(ws.files) || ws.files.length === 0) {
+              throw new Error(`${ws.name} must define a non-empty "files" whitelist in package.json`)
+            }
+            const packJson = execFileSync('npm', ['pack', `--workspace=${ws.name}`, '--dry-run', '--json'], { encoding: 'utf8' })
+            const [packInfo] = JSON.parse(packJson)
+            const packed = (packInfo?.files ?? []).map((f) => f.path)
+            if (packed.length === 0) throw new Error(`${ws.name} packed 0 files`)
+            const leaked = packed.find((p) => FORBIDDEN_PATH.test(p))
+            if (leaked) throw new Error(`Forbidden file "${leaked}" found in ${ws.name} tarball`)
+            console.log(`Verified ${ws.name}@${ws.version} payload (${packed.length} files): ${packed.join(', ')}`)
+          }
+
+          // 3. Sequential OIDC publish, GitHub Release creation & registry propagation check
+          for (const ws of ordered) {
+            const encoded = encodeURIComponent(ws.name)
+            const res = await fetch(`https://registry.npmjs.org/${encoded}`)
+            if (!res.ok && res.status !== 404) {
+              throw new Error(`Registry HTTP ${res.status} for ${ws.name}`)
+            }
+            const doc = res.status === 404 ? null : await res.json()
+            const published = doc ? Object.keys(doc.versions ?? {}) : []
+            let remote = doc?.['dist-tags']?.latest ?? null
+            for (const v of published) {
+              if (!remote || isNewer(v, remote)) remote = v
+            }
+
+            const parsedLocal = parseVer(ws.version)
+            const isPrerelease = Boolean(parsedLocal.pre)
+            const tag = parsedLocal.pre?.split('.')[0] || 'latest'
+            const lineBaseline = isPrerelease ? (doc?.['dist-tags']?.[tag] ?? null) : remote
+
+            if (published.includes(ws.version) || (lineBaseline && !isNewer(ws.version, lineBaseline))) {
+              console.log(`Skipping ${ws.name}@${ws.version} (highest: ${remote ?? 'none'})`)
+              continue
+            }
+
+            console.log(`Publishing ${ws.name}@${ws.version} (highest: ${remote ?? 'none'}, tag: ${tag})`)
+            execFileSync('npm', [
+              'publish',
+              `--workspace=${ws.name}`,
+              '--provenance',
+              '--access',
+              'public',
+              '--tag',
+              tag
+            ], { stdio: 'inherit' })
+
+            const packed = JSON.parse(execFileSync('npm', ['pack', `--workspace=${ws.name}`, '--json'], { encoding: 'utf8' }))
+            const tarball = packed[0].filename
+            const releaseTag = `${ws.shortName}-v${ws.version}`
+            try {
+              let exists = false
+              try {
+                execFileSync('gh', ['release', 'view', releaseTag], { stdio: 'ignore' })
+                exists = true
+              } catch {}
+              if (!exists) {
+                execFileSync('gh', [
+                  'release',
+                  'create',
+                  releaseTag,
+                  tarball,
+                  '--title',
+                  `${ws.name}@${ws.version}`,
+                  '--target',
+                  process.env.TARGET_SHA,
+                  '--generate-notes',
+                  isPrerelease ? '--prerelease' : '--latest'
+                ], { stdio: 'inherit' })
+              } else {
+                console.log(`GitHub release ${releaseTag} already exists; skipping release creation`)
+              }
+            } finally {
+              rmSync(tarball, { force: true })
+            }
+
+            const versionUrl = `https://registry.npmjs.org/${encoded}/${ws.version}`
+            for (let attempt = 1; attempt <= 6; attempt++) {
+              const check = await fetch(versionUrl)
+              if (check.ok) break
+              if (attempt < 6) await sleep(2000)
+            }
+          }
           EOF
-
-
-#       - name: Publish updated @dgram/* packages in topological order
-#         run: |
-#           node --input-type=module <<'EOF'
-#           import { readFileSync } from 'node:fs'
-#           import { execFileSync } from 'node:child_process'
-
-#           const TOPOLOGY = ['sdp', 'stun', 'dtls', 'srtp', 'sctp', 'turn', 'ice', 'rtc']
-#           const parseVer = (v) => {
-#             const [core, ...rest] = v.split('+', 1)[0].split('-')
-#             return { nums: core.split('.').map(Number), pre: rest.length ? rest.join('-') : null }
-#           }
-#           const isNewer = (local, remote) => {
-#             const a = parseVer(local)
-#             const b = parseVer(remote)
-#             for (let i = 0; i < 3; i++) if (a.nums[i] !== b.nums[i]) return a.nums[i] > b.nums[i]
-#             if (a.pre === b.pre) return false
-#             if (a.pre === null) return true
-#             if (b.pre === null) return false
-#             return a.pre.localeCompare(b.pre, undefined, { numeric: true }) > 0
-#           }
-
-#           for (const pkg of TOPOLOGY) {
-#             const { version } = JSON.parse(readFileSync(`packages/${pkg}/package.json`, 'utf8'))
-#             const res = await fetch(`https://registry.npmjs.org/@dgram/${pkg}`)
-#             if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status} for @dgram/${pkg}`)
-#             const doc = res.status === 404 ? null : await res.json()
-#             const published = doc ? Object.keys(doc.versions ?? {}) : []
-#             let remote = doc?.['dist-tags']?.latest ?? null
-#             for (const v of published) {
-#               if (!remote || isNewer(v, remote)) remote = v
-#             }
-#             if (!published.includes(version) && (!remote || isNewer(version, remote))) {
-#               const tag = parseVer(version).pre?.split('.')[0] || 'latest'
-#               console.log(`Publishing @dgram/${pkg}@${version} (highest: ${remote ?? 'none'}, tag: ${tag})`)
-#               execFileSync('npm', ['publish', `--workspace=@dgram/${pkg}`, '--access', 'public', '--provenance', '--tag', tag], { stdio: 'inherit' })
-#             } else {
-#               console.log(`Skipping @dgram/${pkg}@${version} (highest: ${remote})`)
-#             }
-#           }
-#           EOF
