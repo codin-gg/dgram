@@ -14,50 +14,71 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: lts/*
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run lint
 
-  lcov:
+  fuzz:
     runs-on: ubuntu-latest
-    continue-on-error: true # reports coverage even when lower than test threshold
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: lts/*
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run fuzz
+
+  lcov:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run lcov
       - uses: coverallsapp/github-action@v2
+        continue-on-error: true
         with:
           file: lcov.info
 
-  test:
-    needs: [lint]
+  browser:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: [24, 26]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: 24
           cache: npm
-
       - run: npm ci
-      - run: npm run test
-      - run: npm run fuzz
-
       - uses: browser-actions/setup-chrome@v2
       - run: npm run test:browser
+
+  test:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.node.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - { version: 24, experimental: false }
+          - { version: 26, experimental: false }
+          - { version: 27, experimental: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node.version }}
+          allow-alpha: ${{ matrix.node.experimental }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
